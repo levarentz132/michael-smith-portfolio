@@ -54,7 +54,6 @@ export const Navbar: React.FC<NavbarProps> = ({
   const navLinks = [
     { label: t('nav_home'), target: 'home' },
     { label: t('nav_rooms'), target: 'work' },
-    { label: 'Transit', target: 'transit' },
     { label: t('nav_map'), target: 'map' },
     { label: t('nav_facilities'), target: 'resume' },
     { label: t('nav_resort'), target: 'resort' },

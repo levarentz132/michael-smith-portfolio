@@ -240,7 +240,7 @@ export const TransitDashboardPage: React.FC = () => {
     if (!adminSession?.token) return;
     setLoadingData(true);
     try {
-      const [statsRes, roomsRes, bookingsRes, adminsRes, reportsRes] = await Promise.all([
+      const results = await Promise.allSettled([
         fetchTransitAdminStats(adminSession.token),
         fetchTransitRooms(true),
         fetchTransitBookings(adminSession.token, {
@@ -255,16 +255,26 @@ export const TransitDashboardPage: React.FC = () => {
           end_date: reportEnd || undefined,
         }),
       ]);
-      setStats(statsRes);
-      setRooms(roomsRes);
-      setBookings(bookingsRes);
-      setAdminUsers(adminsRes);
-      setReportData(reportsRes);
-    } catch (err: any) {
-      if (String(err.message || '').toLowerCase().includes('sesi admin')) {
+
+      const authError = results.find(
+        (r): r is PromiseRejectedResult =>
+          r.status === 'rejected' &&
+          String(r.reason?.message || '').toLowerCase().includes('sesi admin')
+      );
+      if (authError) {
         handleLogout();
-      } else {
-        showToast(err.message || 'Gagal memuat data dashboard.');
+        return;
+      }
+
+      if (results[0].status === 'fulfilled') setStats(results[0].value);
+      if (results[1].status === 'fulfilled') setRooms(results[1].value);
+      if (results[2].status === 'fulfilled') setBookings(results[2].value);
+      if (results[3].status === 'fulfilled') setAdminUsers(results[3].value);
+      if (results[4].status === 'fulfilled') setReportData(results[4].value);
+
+      const firstErr = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
+      if (firstErr) {
+        showToast(firstErr.reason?.message || 'Sebagian data gagal dimuat.');
       }
     } finally {
       setLoadingData(false);
@@ -711,15 +721,15 @@ export const TransitDashboardPage: React.FC = () => {
           <div className="mt-6 pt-4 border-t border-white/10 flex items-center justify-between text-[11px] text-slate-400">
             <span className="flex items-center gap-1">
               <ShieldCheck size={13} className="text-emerald-400" />
-              Admin &amp; Front Office
+              Admin &amp; Front Office Only
             </span>
             <a
-              href="https://highlanderstay.com/transit"
+              href="https://highlanderstay.com"
               target="_blank"
               rel="noopener noreferrer"
               className="text-amber-400 hover:text-amber-300 font-semibold flex items-center gap-1"
             >
-              <span>Halaman Publik Transit</span>
+              <span>HighlanderStay.com</span>
               <ExternalLink size={11} />
             </a>
           </div>
@@ -825,15 +835,6 @@ export const TransitDashboardPage: React.FC = () => {
         </nav>
 
         <div className="pt-4 border-t border-white/10 space-y-2">
-          <a
-            href="/transit"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="w-full px-3 py-2 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 text-xs font-bold text-slate-200 flex items-center justify-center gap-1.5"
-          >
-            <ExternalLink size={13} />
-            <span>Halaman Publik /transit</span>
-          </a>
           <button
             type="button"
             onClick={handleLogout}

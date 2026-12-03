@@ -22,7 +22,6 @@ import { MapSelectorPage } from './components/MapSelectorPage';
 import { PrivacyPolicyPage } from './components/PrivacyPolicyPage';
 import { CatalogPage } from './components/CatalogPage';
 import { CartPage } from './components/CartPage';
-import { TransitPage } from './components/TransitPage';
 import { TransitDashboardPage } from './components/TransitDashboardPage';
 import { isTransitDashboardSubdomain } from './transitApi';
 import { FavoritesPage } from './components/FavoritesPage';
@@ -394,19 +393,8 @@ function App() {
   return (
     <>
       <Routes>
-        {/* Dedicated Transit Public Booking Page (3h / 6h / 12h / 24h) */}
-        <Route
-          path="/transit"
-          element={
-            <TransitPage
-              settings={settings}
-              session={userSession}
-              cartCount={cartCount}
-              onLogout={handleLogout}
-              onLoginClick={() => navigate('/akun')}
-            />
-          }
-        />
+        {/* Public Transit page temporarily disabled while finalizing Transit Admin Dashboard */}
+        <Route path="/transit" element={<Navigate to="/" replace />} />
 
         {/* Dedicated Transit Admin Dashboard Route (also auto-loaded on transit.* subdomain) */}
         <Route path="/transit-admin" element={<TransitDashboardPage />} />

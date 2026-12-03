@@ -3709,7 +3709,7 @@ app.post('/api/transit/admin/walkin', requireTransitAdmin, async (req, res) => {
 app.get('/api/transit/admin/users', requireTransitAdmin, async (req, res) => {
   try {
     const [rows] = await pool.query(
-      'SELECT id, username, name, email, role, is_active, created_at, updated_at FROM admins ORDER BY id ASC'
+      'SELECT id, username, name, email, role, is_active, created_at FROM admins ORDER BY id ASC'
     );
     res.json(rows.map((r) => ({ ...r, is_active: Boolean(r.is_active) })));
   } catch (err) {
