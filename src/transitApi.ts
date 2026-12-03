@@ -1,7 +1,11 @@
 import { Capacitor } from '@capacitor/core';
 
+export type RoomHousekeepingStatus = 'available' | 'occupied' | 'dirty' | 'maintenance';
+
 export interface TransitRoom {
   id: number;
+  room_code?: string;
+  room_status?: RoomHousekeepingStatus;
   name: string;
   slug: string;
   location: string;
@@ -34,16 +38,32 @@ export interface TransitBooking {
   guest_name: string;
   guest_phone: string;
   guest_email: string | null;
-  duration_hours: 3 | 6 | 12 | 24;
+  guest_id_number?: string | null;
+  duration_hours: number;
   check_in_date: string;
   check_in_time: string;
   check_out_at: string | null;
+  actual_check_in?: string | null;
+  actual_check_out?: string | null;
   amount: number;
   payment_method: string;
   payment_status: 'unpaid' | 'paid' | 'refunded';
   status: 'pending' | 'confirmed' | 'checked_in' | 'checked_out' | 'cancelled';
+  source?: 'website' | 'walk_in' | 'whatsapp' | 'phone' | string;
+  handled_by?: string | null;
   notes: string | null;
   created_at: string;
+  updated_at?: string;
+}
+
+export interface TransitAdminUser {
+  id: number;
+  username: string;
+  name: string;
+  email: string | null;
+  role: 'owner' | 'admin' | 'cashier';
+  is_active: boolean;
+  created_at?: string;
   updated_at?: string;
 }
 
@@ -64,6 +84,41 @@ export interface TransitAdminStats {
     '12h': number;
     '24h': number;
   };
+}
+
+export interface TransitReportData {
+  summary: {
+    total_bookings: number;
+    paid_revenue: number;
+    unpaid_revenue: number;
+    avg_order_value: number;
+    checked_in_count: number;
+    checked_out_count: number;
+    cancelled_count: number;
+    walk_in_count: number;
+    online_count: number;
+  };
+  by_duration: Array<{
+    duration_hours: number;
+    bookings: number;
+    paid_revenue: number;
+    gross_amount: number;
+  }>;
+  by_payment: Array<{
+    payment_method: string;
+    bookings: number;
+    paid_revenue: number;
+  }>;
+  by_room: Array<{
+    room_name: string;
+    bookings: number;
+    paid_revenue: number;
+  }>;
+  daily: Array<{
+    day: string;
+    bookings: number;
+    paid_revenue: number;
+  }>;
 }
 
 export interface TransitAdminSession {
@@ -131,6 +186,7 @@ export async function loginTransitAdmin(username: string, password: string): Pro
   return parseJsonOrThrow<TransitAdminSession>(res, 'Gagal login ke Transit Dashboard.');
 }
 
+// --- Rooms ---
 export async function fetchTransitRooms(includeAll = false): Promise<TransitRoom[]> {
   const qs = includeAll ? '?includeAll=1' : '';
   const res = await fetch(`${TRANSIT_API_ORIGIN}/api/transit/rooms${qs}`, {
@@ -164,6 +220,20 @@ export async function updateTransitRoom(
   return parseJsonOrThrow<TransitRoom>(res, 'Gagal memperbarui kamar transit.');
 }
 
+export async function updateTransitRoomStatus(
+  token: string,
+  roomId: number,
+  room_status: RoomHousekeepingStatus,
+  is_available?: boolean
+): Promise<TransitRoom> {
+  const res = await fetch(`${TRANSIT_API_ORIGIN}/api/transit/rooms/${roomId}/status`, {
+    method: 'PATCH',
+    headers: adminHeaders(token),
+    body: JSON.stringify({ room_status, is_available }),
+  });
+  return parseJsonOrThrow<TransitRoom>(res, 'Gagal mengubah status kamar.');
+}
+
 export async function deleteTransitRoom(token: string, roomId: number): Promise<void> {
   const res = await fetch(`${TRANSIT_API_ORIGIN}/api/transit/rooms/${roomId}`, {
     method: 'DELETE',
@@ -183,6 +253,7 @@ export async function uploadTransitRoomImage(file: File): Promise<string> {
   return data.url.startsWith('http') || data.url.startsWith('/') ? data.url : `/${data.url}`;
 }
 
+// --- Bookings & Walk-In ---
 export async function createTransitBooking(payload: {
   room_id: number;
   guest_name: string;
@@ -200,6 +271,32 @@ export async function createTransitBooking(payload: {
     body: JSON.stringify(payload),
   });
   return parseJsonOrThrow(res, 'Gagal membuat pesanan transit.');
+}
+
+export async function createFrontDeskWalkIn(
+  token: string,
+  payload: {
+    room_id: number;
+    guest_name: string;
+    guest_phone: string;
+    guest_email?: string;
+    guest_id_number?: string;
+    duration_hours: 3 | 6 | 12 | 24;
+    check_in_date?: string;
+    check_in_time?: string;
+    payment_method: string;
+    payment_status: 'paid' | 'unpaid';
+    status: 'pending' | 'confirmed' | 'checked_in';
+    source: 'walk_in' | 'whatsapp' | 'phone';
+    notes?: string;
+  }
+): Promise<TransitBooking> {
+  const res = await fetch(`${TRANSIT_API_ORIGIN}/api/transit/admin/walkin`, {
+    method: 'POST',
+    headers: adminHeaders(token),
+    body: JSON.stringify(payload),
+  });
+  return parseJsonOrThrow<TransitBooking>(res, 'Gagal membuat reservasi front office.');
 }
 
 export async function fetchTransitBookings(
@@ -222,7 +319,9 @@ export async function fetchTransitBookings(
 export async function updateTransitBooking(
   token: string,
   bookingId: number,
-  payload: Partial<Pick<TransitBooking, 'status' | 'payment_status' | 'payment_method' | 'notes'>>
+  payload: Partial<Pick<TransitBooking, 'status' | 'payment_status' | 'payment_method' | 'notes' | 'guest_id_number'>> & {
+    extend_hours?: number;
+  }
 ): Promise<TransitBooking> {
   const res = await fetch(`${TRANSIT_API_ORIGIN}/api/transit/bookings/${bookingId}`, {
     method: 'PATCH',
@@ -240,11 +339,67 @@ export async function deleteTransitBooking(token: string, bookingId: number): Pr
   await parseJsonOrThrow(res, 'Gagal menghapus pesanan transit.');
 }
 
+// --- Stats & Reports ---
 export async function fetchTransitAdminStats(token: string): Promise<TransitAdminStats> {
   const res = await fetch(`${TRANSIT_API_ORIGIN}/api/transit/admin/stats`, {
     headers: adminHeaders(token),
   });
   return parseJsonOrThrow<TransitAdminStats>(res, 'Gagal memuat statistik transit.');
+}
+
+export async function fetchTransitReports(
+  token: string,
+  range?: { start_date?: string; end_date?: string }
+): Promise<TransitReportData> {
+  const params = new URLSearchParams();
+  if (range?.start_date) params.set('start_date', range.start_date);
+  if (range?.end_date) params.set('end_date', range.end_date);
+  const qs = params.toString() ? `?${params.toString()}` : '';
+  const res = await fetch(`${TRANSIT_API_ORIGIN}/api/transit/admin/reports${qs}`, {
+    headers: adminHeaders(token),
+  });
+  return parseJsonOrThrow<TransitReportData>(res, 'Gagal memuat laporan transit.');
+}
+
+// --- Admin Users (Staff) ---
+export async function fetchTransitAdminUsers(token: string): Promise<TransitAdminUser[]> {
+  const res = await fetch(`${TRANSIT_API_ORIGIN}/api/transit/admin/users`, {
+    headers: adminHeaders(token),
+  });
+  return parseJsonOrThrow<TransitAdminUser[]>(res, 'Gagal memuat daftar user admin.');
+}
+
+export async function createTransitAdminUser(
+  token: string,
+  payload: { username: string; password: string; name: string; email?: string; role: 'owner' | 'admin' | 'cashier' }
+): Promise<TransitAdminUser> {
+  const res = await fetch(`${TRANSIT_API_ORIGIN}/api/transit/admin/users`, {
+    method: 'POST',
+    headers: adminHeaders(token),
+    body: JSON.stringify(payload),
+  });
+  return parseJsonOrThrow<TransitAdminUser>(res, 'Gagal menambahkan user admin.');
+}
+
+export async function updateTransitAdminUser(
+  token: string,
+  userId: number,
+  payload: { name?: string; email?: string; role?: 'owner' | 'admin' | 'cashier'; is_active?: boolean; password?: string }
+): Promise<TransitAdminUser> {
+  const res = await fetch(`${TRANSIT_API_ORIGIN}/api/transit/admin/users/${userId}`, {
+    method: 'PUT',
+    headers: adminHeaders(token),
+    body: JSON.stringify(payload),
+  });
+  return parseJsonOrThrow<TransitAdminUser>(res, 'Gagal memperbarui user admin.');
+}
+
+export async function deleteTransitAdminUser(token: string, userId: number): Promise<void> {
+  const res = await fetch(`${TRANSIT_API_ORIGIN}/api/transit/admin/users/${userId}`, {
+    method: 'DELETE',
+    headers: adminHeaders(token),
+  });
+  await parseJsonOrThrow(res, 'Gagal menghapus user admin.');
 }
 
 export function isTransitDashboardSubdomain(): boolean {

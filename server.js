@@ -290,6 +290,21 @@ async function initializeDatabase() {
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     `);
 
+    // Ensure Front Office columns exist on transit_rooms and transit_bookings
+    const ensureColumn = async (table, col, defSql) => {
+      const [cols] = await dbConnection.query(`SHOW COLUMNS FROM ${table} LIKE ?`, [col]);
+      if (cols.length === 0) {
+        await dbConnection.query(`ALTER TABLE ${table} ADD COLUMN \`${col}\` ${defSql}`);
+      }
+    };
+    await ensureColumn('transit_rooms', 'room_code', "VARCHAR(50) DEFAULT NULL");
+    await ensureColumn('transit_rooms', 'room_status', "VARCHAR(32) DEFAULT 'available'");
+    await ensureColumn('transit_bookings', 'guest_id_number', "VARCHAR(64) DEFAULT NULL");
+    await ensureColumn('transit_bookings', 'source', "VARCHAR(32) DEFAULT 'website'");
+    await ensureColumn('transit_bookings', 'actual_check_in', "DATETIME DEFAULT NULL");
+    await ensureColumn('transit_bookings', 'actual_check_out', "DATETIME DEFAULT NULL");
+    await ensureColumn('transit_bookings', 'handled_by', "VARCHAR(100) DEFAULT NULL");
+
     // Seed initial transit rooms if empty
     const [transitRoomCountRows] = await dbConnection.query('SELECT COUNT(*) AS count FROM transit_rooms');
     if (transitRoomCountRows[0].count === 0) {
@@ -3174,6 +3189,8 @@ function formatTransitRoomRow(row) {
   const mainImage = normalizeUrl(row.image) || (images[0] ? normalizeUrl(images[0]) : '');
   return {
     id: row.id,
+    room_code: row.room_code || `TR-${String(row.id).padStart(3, '0')}`,
+    room_status: row.room_status || (row.is_available ? 'available' : 'maintenance'),
     name: row.name,
     slug: row.slug || slugifyForUrl(row.name),
     location: row.location || 'Jakarta',
@@ -3256,6 +3273,7 @@ app.get('/api/transit/rooms', async (req, res) => {
 app.post('/api/transit/rooms', requireTransitAdmin, async (req, res) => {
   try {
     const {
+      room_code, room_status,
       name, location, address, room_type, capacity, size_sqm,
       price_3h, price_6h, price_12h, price_24h,
       image, images, facilities, description, whatsapp_number,
@@ -3272,9 +3290,11 @@ app.post('/api/transit/rooms', requireTransitAdmin, async (req, res) => {
 
     const [result] = await pool.query(
       `INSERT INTO transit_rooms
-        (name, slug, location, address, room_type, capacity, size_sqm, price_3h, price_6h, price_12h, price_24h, image, images, facilities, description, whatsapp_number, is_available, is_featured, sort_order)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        (room_code, room_status, name, slug, location, address, room_type, capacity, size_sqm, price_3h, price_6h, price_12h, price_24h, image, images, facilities, description, whatsapp_number, is_available, is_featured, sort_order)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
+        room_code ? String(room_code).trim() : null,
+        room_status || 'available',
         String(name).trim(),
         slug,
         location || 'Jakarta',
@@ -3323,12 +3343,14 @@ app.put('/api/transit/rooms/:id', requireTransitAdmin, async (req, res) => {
 
     await pool.query(
       `UPDATE transit_rooms
-       SET name = ?, slug = ?, location = ?, address = ?, room_type = ?, capacity = ?, size_sqm = ?,
+       SET room_code = ?, room_status = ?, name = ?, slug = ?, location = ?, address = ?, room_type = ?, capacity = ?, size_sqm = ?,
            price_3h = ?, price_6h = ?, price_12h = ?, price_24h = ?,
            image = ?, images = ?, facilities = ?, description = ?, whatsapp_number = ?,
            is_available = ?, is_featured = ?, sort_order = ?
        WHERE id = ?`,
       [
+        body.room_code !== undefined ? body.room_code : prev.room_code,
+        body.room_status !== undefined ? body.room_status : prev.room_status,
         nextName,
         slugifyForUrl(nextName),
         body.location !== undefined ? body.location : prev.location,
@@ -3496,30 +3518,402 @@ app.get('/api/transit/bookings', requireTransitAdmin, async (req, res) => {
   }
 });
 
-// PATCH Update Transit Booking Status / Payment Status (Admin Dashboard)
+// PATCH Update Transit Booking Status / Payment Status / Extend (Admin Front Office)
 app.patch('/api/transit/bookings/:id', requireTransitAdmin, async (req, res) => {
   try {
     const bookingId = Number(req.params.id);
-    const { status, payment_status, payment_method, notes } = req.body;
+    const { status, payment_status, payment_method, notes, guest_id_number, extend_hours } = req.body;
     const [existing] = await pool.query('SELECT * FROM transit_bookings WHERE id = ?', [bookingId]);
     if (existing.length === 0) return res.status(404).json({ error: 'Pesanan transit tidak ditemukan.' });
     const prev = existing[0];
 
+    let nextDuration = Number(prev.duration_hours);
+    let nextAmount = Number(prev.amount);
+    let nextCheckOutAt = prev.check_out_at;
+
+    // Optional Front Desk Stay Extension (+3h / +6h / +12h / +24h)
+    if (extend_hours && Number(extend_hours) > 0) {
+      const addHrs = Number(extend_hours);
+      nextDuration += addHrs;
+      if (prev.room_id) {
+        const [roomRows] = await pool.query('SELECT * FROM transit_rooms WHERE id = ? LIMIT 1', [prev.room_id]);
+        if (roomRows.length > 0) {
+          const r = roomRows[0];
+          const extraPrice =
+            addHrs === 3 ? Number(r.price_3h || 0) :
+            addHrs === 6 ? Number(r.price_6h || 0) :
+            addHrs === 12 ? Number(r.price_12h || 0) :
+            addHrs === 24 ? Number(r.price_24h || 0) :
+            Math.round((Number(r.price_3h || 100000) / 3) * addHrs);
+          nextAmount += extraPrice;
+        }
+      }
+      try {
+        const baseStr = prev.check_out_at
+          ? String(prev.check_out_at).replace(' ', 'T')
+          : `${prev.check_in_date}T${prev.check_in_time}:00`;
+        const baseDt = new Date(baseStr);
+        if (!isNaN(baseDt.getTime())) {
+          const newEnd = new Date(baseDt.getTime() + addHrs * 60 * 60 * 1000);
+          const pad = (n) => String(n).padStart(2, '0');
+          nextCheckOutAt = `${newEnd.getFullYear()}-${pad(newEnd.getMonth() + 1)}-${pad(newEnd.getDate())} ${pad(newEnd.getHours())}:${pad(newEnd.getMinutes())}`;
+        }
+      } catch {}
+    }
+
+    const nextStatus = status !== undefined ? status : prev.status;
+    const setCheckInNow = nextStatus === 'checked_in' && prev.status !== 'checked_in';
+    const setCheckOutNow = nextStatus === 'checked_out' && prev.status !== 'checked_out';
+
     await pool.query(
-      `UPDATE transit_bookings SET status = ?, payment_status = ?, payment_method = ?, notes = ? WHERE id = ?`,
+      `UPDATE transit_bookings
+       SET status = ?, payment_status = ?, payment_method = ?, notes = ?, guest_id_number = ?,
+           duration_hours = ?, amount = ?, check_out_at = ?, handled_by = ?,
+           actual_check_in = CASE WHEN ? THEN NOW() ELSE actual_check_in END,
+           actual_check_out = CASE WHEN ? THEN NOW() ELSE actual_check_out END
+       WHERE id = ?`,
       [
-        status !== undefined ? status : prev.status,
+        nextStatus,
         payment_status !== undefined ? payment_status : prev.payment_status,
         payment_method !== undefined ? payment_method : prev.payment_method,
         notes !== undefined ? notes : prev.notes,
+        guest_id_number !== undefined ? guest_id_number : prev.guest_id_number,
+        nextDuration,
+        nextAmount,
+        nextCheckOutAt,
+        req.transitAdmin?.name || req.transitAdmin?.username || prev.handled_by,
+        setCheckInNow ? 1 : 0,
+        setCheckOutNow ? 1 : 0,
         bookingId
       ]
     );
+
+    // Sync room_status automatically for Front Office workflow
+    if (prev.room_id) {
+      if (setCheckInNow) {
+        await pool.query("UPDATE transit_rooms SET room_status = 'occupied' WHERE id = ?", [prev.room_id]);
+      } else if (setCheckOutNow) {
+        await pool.query("UPDATE transit_rooms SET room_status = 'dirty' WHERE id = ?", [prev.room_id]);
+      } else if (nextStatus === 'cancelled' && prev.status === 'checked_in') {
+        await pool.query("UPDATE transit_rooms SET room_status = 'available' WHERE id = ?", [prev.room_id]);
+      }
+    }
+
     const [updated] = await pool.query('SELECT * FROM transit_bookings WHERE id = ?', [bookingId]);
     res.json(updated[0]);
   } catch (err) {
     console.error('Error in PATCH /api/transit/bookings/:id:', err);
     res.status(500).json({ error: 'Gagal memperbarui status pesanan transit.' });
+  }
+});
+
+// PATCH Quick Room Housekeeping/Front-Desk Status
+app.patch('/api/transit/rooms/:id/status', requireTransitAdmin, async (req, res) => {
+  try {
+    const roomId = Number(req.params.id);
+    const { room_status, is_available } = req.body;
+    const allowed = ['available', 'occupied', 'dirty', 'maintenance'];
+    if (room_status && !allowed.includes(room_status)) {
+      return res.status(400).json({ error: 'Status kamar tidak valid.' });
+    }
+    const nextAvailable =
+      is_available !== undefined
+        ? (is_available ? 1 : 0)
+        : (room_status === 'maintenance' ? 0 : 1);
+
+    await pool.query(
+      'UPDATE transit_rooms SET room_status = COALESCE(?, room_status), is_available = ? WHERE id = ?',
+      [room_status || null, nextAvailable, roomId]
+    );
+    const [rows] = await pool.query('SELECT * FROM transit_rooms WHERE id = ?', [roomId]);
+    if (rows.length === 0) return res.status(404).json({ error: 'Kamar tidak ditemukan.' });
+    res.json(formatTransitRoomRow(rows[0]));
+  } catch (err) {
+    console.error('Error in PATCH /api/transit/rooms/:id/status:', err);
+    res.status(500).json({ error: 'Gagal memperbarui status kamar.' });
+  }
+});
+
+// POST Front Desk Walk-In / Manual Reservation (Admin)
+app.post('/api/transit/admin/walkin', requireTransitAdmin, async (req, res) => {
+  try {
+    const {
+      room_id, guest_name, guest_phone, guest_email, guest_id_number,
+      duration_hours, check_in_date, check_in_time,
+      payment_method, payment_status, status, source, notes
+    } = req.body;
+
+    const validDurations = [3, 6, 12, 24];
+    const dur = Number(duration_hours);
+    if (!room_id || !guest_name || !guest_phone || !validDurations.includes(dur)) {
+      return res.status(400).json({ error: 'Kamar, nama tamu, nomor HP, dan paket durasi (3/6/12/24 jam) wajib diisi.' });
+    }
+
+    const [roomRows] = await pool.query('SELECT * FROM transit_rooms WHERE id = ? LIMIT 1', [Number(room_id)]);
+    if (roomRows.length === 0) return res.status(404).json({ error: 'Kamar transit tidak ditemukan.' });
+    const room = formatTransitRoomRow(roomRows[0]);
+
+    const priceMap = { 3: room.price_3h, 6: room.price_6h, 12: room.price_12h, 24: room.price_24h };
+    const amount = Number(priceMap[dur] || 0);
+
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    const finalDate = check_in_date || `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+    const finalTime = check_in_time || `${pad(now.getHours())}:${pad(now.getMinutes())}`;
+
+    let checkOutAt = '';
+    try {
+      const startDt = new Date(`${finalDate}T${finalTime}:00`);
+      if (!isNaN(startDt.getTime())) {
+        const endDt = new Date(startDt.getTime() + dur * 60 * 60 * 1000);
+        checkOutAt = `${endDt.getFullYear()}-${pad(endDt.getMonth() + 1)}-${pad(endDt.getDate())} ${pad(endDt.getHours())}:${pad(endDt.getMinutes())}`;
+      }
+    } catch {}
+
+    const dateTag = String(finalDate).replace(/-/g, '');
+    const randTag = Math.random().toString(36).substring(2, 6).toUpperCase();
+    const reference = `TRS-${dateTag}-${randTag}`;
+    const bookingStatus = status || 'checked_in';
+    const payStatus = payment_status || (bookingStatus === 'checked_in' ? 'paid' : 'unpaid');
+    const handledBy = req.transitAdmin?.name || req.transitAdmin?.username || 'Admin';
+
+    const [result] = await pool.query(
+      `INSERT INTO transit_bookings
+        (reference, room_id, room_name, location, guest_name, guest_phone, guest_email, guest_id_number, duration_hours, check_in_date, check_in_time, check_out_at, amount, payment_method, payment_status, status, source, handled_by, actual_check_in, notes)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CASE WHEN ? = 'checked_in' THEN NOW() ELSE NULL END, ?)`,
+      [
+        reference, room.id, room.name, room.location,
+        String(guest_name).trim(), String(guest_phone).trim(),
+        guest_email ? String(guest_email).trim() : null,
+        guest_id_number ? String(guest_id_number).trim() : null,
+        dur, finalDate, finalTime, checkOutAt, amount,
+        payment_method || 'cash', payStatus, bookingStatus,
+        source || 'walk_in', handledBy, bookingStatus,
+        notes ? String(notes).trim() : null
+      ]
+    );
+
+    if (bookingStatus === 'checked_in') {
+      await pool.query("UPDATE transit_rooms SET room_status = 'occupied' WHERE id = ?", [room.id]);
+    }
+
+    const [created] = await pool.query('SELECT * FROM transit_bookings WHERE id = ?', [result.insertId]);
+    res.status(201).json(created[0]);
+  } catch (err) {
+    console.error('Error in POST /api/transit/admin/walkin:', err);
+    res.status(500).json({ error: 'Gagal membuat reservasi front office.' });
+  }
+});
+
+// GET Transit Admin Users (Staff List)
+app.get('/api/transit/admin/users', requireTransitAdmin, async (req, res) => {
+  try {
+    const [rows] = await pool.query(
+      'SELECT id, username, name, email, role, is_active, created_at, updated_at FROM admins ORDER BY id ASC'
+    );
+    res.json(rows.map((r) => ({ ...r, is_active: Boolean(r.is_active) })));
+  } catch (err) {
+    console.error('Error in GET /api/transit/admin/users:', err);
+    res.status(500).json({ error: 'Gagal memuat daftar user admin.' });
+  }
+});
+
+// POST Create Transit Admin User
+app.post('/api/transit/admin/users', requireTransitAdmin, async (req, res) => {
+  try {
+    const { username, password, name, email, role } = req.body;
+    if (!username || !password || !name) {
+      return res.status(400).json({ error: 'Username, nama, dan password wajib diisi.' });
+    }
+    const safeRole = ['owner', 'admin', 'cashier'].includes(role) ? role : 'admin';
+    const hashed = bcrypt.hashSync(String(password), 10);
+    const [result] = await pool.query(
+      'INSERT INTO admins (username, password, name, email, role, is_active) VALUES (?, ?, ?, ?, ?, 1)',
+      [String(username).trim(), hashed, String(name).trim(), email ? String(email).trim() : null, safeRole]
+    );
+    const [rows] = await pool.query(
+      'SELECT id, username, name, email, role, is_active, created_at FROM admins WHERE id = ?',
+      [result.insertId]
+    );
+    res.status(201).json({ ...rows[0], is_active: Boolean(rows[0].is_active) });
+  } catch (err) {
+    if (err.code === 'ER_DUP_ENTRY') {
+      return res.status(409).json({ error: 'Username admin sudah digunakan.' });
+    }
+    console.error('Error in POST /api/transit/admin/users:', err);
+    res.status(500).json({ error: 'Gagal menambahkan user admin.' });
+  }
+});
+
+// PUT Update Transit Admin User
+app.put('/api/transit/admin/users/:id', requireTransitAdmin, async (req, res) => {
+  try {
+    const userId = Number(req.params.id);
+    const { name, email, role, is_active, password } = req.body;
+    const [existing] = await pool.query('SELECT * FROM admins WHERE id = ?', [userId]);
+    if (existing.length === 0) return res.status(404).json({ error: 'User admin tidak ditemukan.' });
+    const prev = existing[0];
+
+    const safeRole = role && ['owner', 'admin', 'cashier'].includes(role) ? role : prev.role;
+    const nextActive = is_active !== undefined ? (is_active ? 1 : 0) : prev.is_active;
+
+    if (password && String(password).trim().length >= 4) {
+      const hashed = bcrypt.hashSync(String(password).trim(), 10);
+      await pool.query(
+        'UPDATE admins SET name = ?, email = ?, role = ?, is_active = ?, password = ? WHERE id = ?',
+        [name !== undefined ? String(name).trim() : prev.name, email !== undefined ? email : prev.email, safeRole, nextActive, hashed, userId]
+      );
+    } else {
+      await pool.query(
+        'UPDATE admins SET name = ?, email = ?, role = ?, is_active = ? WHERE id = ?',
+        [name !== undefined ? String(name).trim() : prev.name, email !== undefined ? email : prev.email, safeRole, nextActive, userId]
+      );
+    }
+    const [rows] = await pool.query(
+      'SELECT id, username, name, email, role, is_active, created_at FROM admins WHERE id = ?',
+      [userId]
+    );
+    res.json({ ...rows[0], is_active: Boolean(rows[0].is_active) });
+  } catch (err) {
+    console.error('Error in PUT /api/transit/admin/users/:id:', err);
+    res.status(500).json({ error: 'Gagal memperbarui user admin.' });
+  }
+});
+
+// DELETE Transit Admin User
+app.delete('/api/transit/admin/users/:id', requireTransitAdmin, async (req, res) => {
+  try {
+    const userId = Number(req.params.id);
+    if (req.transitAdmin?.id === userId) {
+      return res.status(400).json({ error: 'Anda tidak dapat menghapus akun admin yang sedang digunakan.' });
+    }
+    await pool.query('DELETE FROM admins WHERE id = ?', [userId]);
+    res.json({ success: true });
+  } catch (err) {
+    console.error('Error in DELETE /api/transit/admin/users/:id:', err);
+    res.status(500).json({ error: 'Gagal menghapus user admin.' });
+  }
+});
+
+// GET Transit Financial & Front Office Reports
+app.get('/api/transit/admin/reports', requireTransitAdmin, async (req, res) => {
+  try {
+    const { start_date, end_date } = req.query;
+    const conditions = [];
+    const params = [];
+
+    if (start_date) {
+      conditions.push('DATE(created_at) >= ?');
+      params.push(String(start_date));
+    }
+    if (end_date) {
+      conditions.push('DATE(created_at) <= ?');
+      params.push(String(end_date));
+    }
+    const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+
+    const [summaryRows] = await pool.query(`
+      SELECT
+        COUNT(*) AS total_bookings,
+        SUM(CASE WHEN payment_status = 'paid' THEN amount ELSE 0 END) AS paid_revenue,
+        SUM(CASE WHEN payment_status != 'paid' AND status != 'cancelled' THEN amount ELSE 0 END) AS unpaid_revenue,
+        SUM(CASE WHEN status = 'checked_in' THEN 1 ELSE 0 END) AS checked_in_count,
+        SUM(CASE WHEN status = 'checked_out' THEN 1 ELSE 0 END) AS checked_out_count,
+        SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END) AS cancelled_count,
+        SUM(CASE WHEN source = 'walk_in' THEN 1 ELSE 0 END) AS walk_in_count,
+        SUM(CASE WHEN source != 'walk_in' OR source IS NULL THEN 1 ELSE 0 END) AS online_count
+      FROM transit_bookings
+      ${where}
+    `, params);
+
+    const [byDuration] = await pool.query(`
+      SELECT
+        duration_hours,
+        COUNT(*) AS bookings,
+        SUM(CASE WHEN payment_status = 'paid' THEN amount ELSE 0 END) AS paid_revenue,
+        SUM(amount) AS gross_amount
+      FROM transit_bookings
+      ${where}
+      GROUP BY duration_hours
+      ORDER BY duration_hours ASC
+    `, params);
+
+    const [byPayment] = await pool.query(`
+      SELECT
+        COALESCE(payment_method, 'whatsapp') AS payment_method,
+        COUNT(*) AS bookings,
+        SUM(CASE WHEN payment_status = 'paid' THEN amount ELSE 0 END) AS paid_revenue
+      FROM transit_bookings
+      ${where}
+      GROUP BY COALESCE(payment_method, 'whatsapp')
+      ORDER BY paid_revenue DESC
+    `, params);
+
+    const [byRoom] = await pool.query(`
+      SELECT
+        room_name,
+        COUNT(*) AS bookings,
+        SUM(CASE WHEN payment_status = 'paid' THEN amount ELSE 0 END) AS paid_revenue
+      FROM transit_bookings
+      ${where}
+      GROUP BY room_name
+      ORDER BY paid_revenue DESC, bookings DESC
+      LIMIT 15
+    `, params);
+
+    const [daily] = await pool.query(`
+      SELECT
+        DATE_FORMAT(created_at, '%Y-%m-%d') AS day,
+        COUNT(*) AS bookings,
+        SUM(CASE WHEN payment_status = 'paid' THEN amount ELSE 0 END) AS paid_revenue
+      FROM transit_bookings
+      ${where}
+      GROUP BY DATE_FORMAT(created_at, '%Y-%m-%d')
+      ORDER BY day DESC
+      LIMIT 31
+    `, params);
+
+    const s = summaryRows[0] || {};
+    const totalBookings = Number(s.total_bookings || 0);
+    const paidRevenue = Number(s.paid_revenue || 0);
+
+    res.json({
+      summary: {
+        total_bookings: totalBookings,
+        paid_revenue: paidRevenue,
+        unpaid_revenue: Number(s.unpaid_revenue || 0),
+        avg_order_value: totalBookings > 0 ? Math.round(paidRevenue / totalBookings) : 0,
+        checked_in_count: Number(s.checked_in_count || 0),
+        checked_out_count: Number(s.checked_out_count || 0),
+        cancelled_count: Number(s.cancelled_count || 0),
+        walk_in_count: Number(s.walk_in_count || 0),
+        online_count: Number(s.online_count || 0),
+      },
+      by_duration: byDuration.map((r) => ({
+        duration_hours: Number(r.duration_hours),
+        bookings: Number(r.bookings),
+        paid_revenue: Number(r.paid_revenue || 0),
+        gross_amount: Number(r.gross_amount || 0),
+      })),
+      by_payment: byPayment.map((r) => ({
+        payment_method: r.payment_method,
+        bookings: Number(r.bookings),
+        paid_revenue: Number(r.paid_revenue || 0),
+      })),
+      by_room: byRoom.map((r) => ({
+        room_name: r.room_name,
+        bookings: Number(r.bookings),
+        paid_revenue: Number(r.paid_revenue || 0),
+      })),
+      daily: daily.map((r) => ({
+        day: r.day,
+        bookings: Number(r.bookings),
+        paid_revenue: Number(r.paid_revenue || 0),
+      })),
+    });
+  } catch (err) {
+    console.error('Error in GET /api/transit/admin/reports:', err);
+    res.status(500).json({ error: 'Gagal memuat laporan transit.' });
   }
 });
 
