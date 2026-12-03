@@ -22,6 +22,9 @@ import { MapSelectorPage } from './components/MapSelectorPage';
 import { PrivacyPolicyPage } from './components/PrivacyPolicyPage';
 import { CatalogPage } from './components/CatalogPage';
 import { CartPage } from './components/CartPage';
+import { TransitPage } from './components/TransitPage';
+import { TransitDashboardPage } from './components/TransitDashboardPage';
+import { isTransitDashboardSubdomain } from './transitApi';
 import { FavoritesPage } from './components/FavoritesPage';
 import { ProfilePage } from './components/ProfilePage';
 import { MyLeasesPage } from './components/MyLeasesPage';
@@ -305,6 +308,11 @@ function App() {
       return;
     }
 
+    if (sectionId === 'transit') {
+      navigate('/transit');
+      return;
+    }
+
     if (sectionId === 'map' || sectionId === 'lokasi' || sectionId === 'peta') {
       navigate('/map');
       return;
@@ -374,9 +382,36 @@ function App() {
     }, 100);
   };
 
+  // Dedicated Transit Dashboard Subdomain Mode (e.g. transit.highlanderstay.com)
+  if (isTransitDashboardSubdomain()) {
+    return <TransitDashboardPage />;
+  }
+
+  const isTransitAdminRoute =
+    location.pathname.startsWith('/transit-admin') ||
+    location.pathname.startsWith('/transit-dashboard');
+
   return (
     <>
       <Routes>
+        {/* Dedicated Transit Public Booking Page (3h / 6h / 12h / 24h) */}
+        <Route
+          path="/transit"
+          element={
+            <TransitPage
+              settings={settings}
+              session={userSession}
+              cartCount={cartCount}
+              onLogout={handleLogout}
+              onLoginClick={() => navigate('/akun')}
+            />
+          }
+        />
+
+        {/* Dedicated Transit Admin Dashboard Route (also auto-loaded on transit.* subdomain) */}
+        <Route path="/transit-admin" element={<TransitDashboardPage />} />
+        <Route path="/transit-dashboard" element={<TransitDashboardPage />} />
+
         {/* Dedicated Catalog Route */}
         <Route path="/katalog" element={<CatalogPage settings={settings} cartCount={cartCount} />} />
         <Route path="/kamar" element={<Navigate to="/katalog" replace />} />
@@ -686,8 +721,8 @@ function App() {
         <div className="md:hidden h-24 bg-[#07090e] shrink-0" aria-hidden="true" />
       )}
 
-      {/* Mobile App Bottom Navigation Bar (Sticky on all pages except Property Detail) */}
-      {!location.pathname.startsWith('/property') && (
+      {/* Mobile App Bottom Navigation Bar (Sticky on all pages except Property Detail & Transit Admin) */}
+      {!location.pathname.startsWith('/property') && !isTransitAdminRoute && (
         <MobileBottomNav
           userSession={userSession}
           isProfileOpen={profileOpen}
@@ -702,7 +737,7 @@ function App() {
 
       {/* Unpaid Cart Floating Reminder Toast */}
       <AnimatePresence>
-        {cartCount > 0 && location.pathname !== '/cart' && !cartOpen && !bookingOpen && !paymentReturnOpen && !loginOpen && !profileOpen && !favoritesOpen && (
+        {cartCount > 0 && !isTransitAdminRoute && location.pathname !== '/cart' && !cartOpen && !bookingOpen && !paymentReturnOpen && !loginOpen && !profileOpen && !favoritesOpen && (
           <motion.div
             initial={{ opacity: 0, y: 50, scale: 0.95 }}
             animate={{ opacity: 1, y: 0, scale: 1 }}

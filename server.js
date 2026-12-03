@@ -237,6 +237,147 @@ async function initializeDatabase() {
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     `);
 
+    // Create transit_rooms table for 3h / 6h / 12h / 24h transit room sales
+    await dbConnection.query(`
+      CREATE TABLE IF NOT EXISTS transit_rooms (
+        \`id\` INT AUTO_INCREMENT PRIMARY KEY,
+        \`name\` VARCHAR(255) NOT NULL,
+        \`slug\` VARCHAR(255) DEFAULT NULL,
+        \`location\` VARCHAR(255) DEFAULT 'Jakarta Barat',
+        \`address\` TEXT DEFAULT NULL,
+        \`room_type\` VARCHAR(100) DEFAULT 'Deluxe Transit',
+        \`capacity\` INT DEFAULT 2,
+        \`size_sqm\` INT DEFAULT 18,
+        \`price_3h\` INT DEFAULT 0,
+        \`price_6h\` INT DEFAULT 0,
+        \`price_12h\` INT DEFAULT 0,
+        \`price_24h\` INT DEFAULT 0,
+        \`image\` VARCHAR(500) DEFAULT NULL,
+        \`images\` TEXT DEFAULT NULL,
+        \`facilities\` TEXT DEFAULT NULL,
+        \`description\` TEXT DEFAULT NULL,
+        \`whatsapp_number\` VARCHAR(50) DEFAULT NULL,
+        \`is_available\` TINYINT(1) DEFAULT 1,
+        \`is_featured\` TINYINT(1) DEFAULT 0,
+        \`sort_order\` INT DEFAULT 0,
+        \`created_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        \`updated_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    `);
+
+    // Create transit_bookings table for transit reservations & dashboard management
+    await dbConnection.query(`
+      CREATE TABLE IF NOT EXISTS transit_bookings (
+        \`id\` INT AUTO_INCREMENT PRIMARY KEY,
+        \`reference\` VARCHAR(64) UNIQUE NOT NULL,
+        \`room_id\` INT DEFAULT NULL,
+        \`room_name\` VARCHAR(255) NOT NULL,
+        \`location\` VARCHAR(255) DEFAULT NULL,
+        \`guest_name\` VARCHAR(150) NOT NULL,
+        \`guest_phone\` VARCHAR(50) NOT NULL,
+        \`guest_email\` VARCHAR(150) DEFAULT NULL,
+        \`duration_hours\` INT NOT NULL,
+        \`check_in_date\` VARCHAR(20) NOT NULL,
+        \`check_in_time\` VARCHAR(16) NOT NULL,
+        \`check_out_at\` VARCHAR(40) DEFAULT NULL,
+        \`amount\` INT NOT NULL,
+        \`payment_method\` VARCHAR(50) DEFAULT 'whatsapp',
+        \`payment_status\` VARCHAR(32) DEFAULT 'unpaid',
+        \`status\` VARCHAR(32) DEFAULT 'pending',
+        \`notes\` TEXT DEFAULT NULL,
+        \`created_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+        \`updated_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    `);
+
+    // Seed initial transit rooms if empty
+    const [transitRoomCountRows] = await dbConnection.query('SELECT COUNT(*) AS count FROM transit_rooms');
+    if (transitRoomCountRows[0].count === 0) {
+      console.log('Seeding initial transit_rooms...');
+      const sampleTransitRooms = [
+        [
+          'Highlander Transit Suite — Greenville',
+          'highlander-transit-suite-greenville',
+          'Jakarta Barat',
+          'Kawasan Greenville, Duri Kepa, Jakarta Barat',
+          'Deluxe Queen',
+          2,
+          20,
+          120000,
+          175000,
+          240000,
+          320000,
+          'https://images.unsplash.com/photo-1618773928121-c32242e63f39?auto=format&fit=crop&w=1200&q=80',
+          JSON.stringify([
+            'https://images.unsplash.com/photo-1618773928121-c32242e63f39?auto=format&fit=crop&w=1200&q=80',
+            'https://images.unsplash.com/photo-1590490360182-c33d57733427?auto=format&fit=crop&w=1200&q=80'
+          ]),
+          JSON.stringify(['AC Dingin', 'WiFi Cepat', 'Kamar Mandi Dalam', 'Water Heater', 'Smart TV', 'Handuk & Amenitas', 'Check-in 24 Jam']),
+          'Kamar transit bersih, tenang, dan privat di area Greenville Jakarta Barat. Cocok untuk istirahat singkat 3, 6, 12, hingga 24 jam dengan akses 24/7.',
+          '6281234567890',
+          1,
+          1,
+          1
+        ],
+        [
+          'Highlander Transit Executive — Pesing Baru',
+          'highlander-transit-executive-pesing-baru',
+          'Jakarta Barat',
+          'Pesing Baru, Grogol Petamburan, Jakarta Barat',
+          'Executive AC',
+          2,
+          22,
+          135000,
+          195000,
+          265000,
+          350000,
+          'https://images.unsplash.com/photo-1590490360182-c33d57733427?auto=format&fit=crop&w=1200&q=80',
+          JSON.stringify([
+            'https://images.unsplash.com/photo-1590490360182-c33d57733427?auto=format&fit=crop&w=1200&q=80',
+            'https://images.unsplash.com/photo-1566665797739-1674de7a421a?auto=format&fit=crop&w=1200&q=80'
+          ]),
+          JSON.stringify(['AC Dingin', 'WiFi Cepat', 'Kamar Mandi Dalam', 'Water Heater', 'Meja Kerja', 'Parkir Motor & Mobil', 'CCTV 24 Jam']),
+          'Ruang istirahat transit modern dekat kampus dan akses tol Jakarta Barat. Fleksibel check-in kapan saja dengan privasi terjaga.',
+          '6281234567890',
+          1,
+          1,
+          2
+        ],
+        [
+          'Highlander Transit Studio — Apartemen Sedayu',
+          'highlander-transit-studio-apartemen-sedayu',
+          'Jakarta Barat',
+          'Sedayu City / Cengkareng, Jakarta Barat',
+          'Studio Apartment',
+          2,
+          28,
+          175000,
+          250000,
+          340000,
+          450000,
+          'https://images.unsplash.com/photo-1522771739844-6a9f6d5f14af?auto=format&fit=crop&w=1200&q=80',
+          JSON.stringify([
+            'https://images.unsplash.com/photo-1522771739844-6a9f6d5f14af?auto=format&fit=crop&w=1200&q=80',
+            'https://images.unsplash.com/photo-1502672260266-1c1ef2d93688?auto=format&fit=crop&w=1200&q=80'
+          ]),
+          JSON.stringify(['AC Dingin', 'WiFi Fiber', 'Smart TV Netflix', 'Dapur Mini', 'Water Heater', 'Akses Kolam Renang', 'Keamanan 24 Jam']),
+          'Unit apartemen studio premium untuk transit nyaman 3 hingga 24 jam dengan fasilitas lengkap dan pemandangan kota.',
+          '6281234567890',
+          1,
+          0,
+          3
+        ]
+      ];
+      for (const row of sampleTransitRooms) {
+        await dbConnection.query(
+          `INSERT INTO transit_rooms
+            (name, slug, location, address, room_type, capacity, size_sqm, price_3h, price_6h, price_12h, price_24h, image, images, facilities, description, whatsapp_number, is_available, is_featured, sort_order)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          row
+        );
+      }
+    }
+
     // Check if defaults exist, seed if missing
     const [logoRows] = await dbConnection.query("SELECT COUNT(*) AS count FROM settings WHERE `setting_key` = 'logo_text'");
     if (logoRows[0].count === 0) {
@@ -2965,6 +3106,478 @@ app.post('/api/chatwoot-webhook', async (req, res) => {
   } catch (err) {
     console.error('Chatwoot webhook handler error:', err);
     res.status(500).json({ error: err.message });
+  }
+});
+
+// =========================================================================
+// TRANSIT ROOMS & TRANSIT DASHBOARD API (3h / 6h / 12h / 24h)
+// =========================================================================
+const TRANSIT_TOKEN_SECRET = process.env.TRANSIT_ADMIN_SECRET || process.env.OPENKOS_API_SECRET || 'hs_transit_admin_secret_2026';
+
+function createTransitAdminToken(admin) {
+  const payloadObj = {
+    id: admin.id,
+    username: admin.username,
+    name: admin.name || 'Administrator',
+    role: admin.role || 'admin',
+    exp: Date.now() + 7 * 24 * 60 * 60 * 1000
+  };
+  const payloadB64 = Buffer.from(JSON.stringify(payloadObj)).toString('base64url');
+  const sig = crypto.createHmac('sha256', TRANSIT_TOKEN_SECRET).update(payloadB64).digest('base64url');
+  return `${payloadB64}.${sig}`;
+}
+
+function verifyTransitAdminToken(token) {
+  if (!token || typeof token !== 'string' || !token.includes('.')) return null;
+  const [payloadB64, sig] = token.split('.');
+  const expectedSig = crypto.createHmac('sha256', TRANSIT_TOKEN_SECRET).update(payloadB64).digest('base64url');
+  if (sig !== expectedSig) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(payloadB64, 'base64url').toString('utf8'));
+    if (!parsed || !parsed.exp || Date.now() > parsed.exp) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function requireTransitAdmin(req, res, next) {
+  const authHeader = req.headers.authorization || '';
+  const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+  const headerToken = req.headers['x-transit-admin-token'] || bearerToken;
+  const decoded = verifyTransitAdminToken(headerToken);
+  if (!decoded) {
+    return res.status(401).json({ error: 'Sesi admin tidak valid atau sudah kedaluwarsa. Silakan login kembali.' });
+  }
+  req.transitAdmin = decoded;
+  next();
+}
+
+function formatTransitRoomRow(row) {
+  let images = [];
+  let facilities = [];
+  try {
+    images = row.images ? (typeof row.images === 'string' ? JSON.parse(row.images) : row.images) : [];
+  } catch {
+    images = [];
+  }
+  try {
+    facilities = row.facilities ? (typeof row.facilities === 'string' ? JSON.parse(row.facilities) : row.facilities) : [];
+  } catch {
+    facilities = [];
+  }
+  const normalizeUrl = (u) => {
+    if (!u) return '';
+    if (String(u).startsWith('uploads/')) return `/${u}`;
+    return String(u);
+  };
+  const mainImage = normalizeUrl(row.image) || (images[0] ? normalizeUrl(images[0]) : '');
+  return {
+    id: row.id,
+    name: row.name,
+    slug: row.slug || slugifyForUrl(row.name),
+    location: row.location || 'Jakarta',
+    address: row.address || '',
+    room_type: row.room_type || 'Deluxe Transit',
+    capacity: Number(row.capacity || 2),
+    size_sqm: Number(row.size_sqm || 18),
+    price_3h: Number(row.price_3h || 0),
+    price_6h: Number(row.price_6h || 0),
+    price_12h: Number(row.price_12h || 0),
+    price_24h: Number(row.price_24h || 0),
+    image: mainImage,
+    images: images.map(normalizeUrl).filter(Boolean),
+    facilities: Array.isArray(facilities) ? facilities : [],
+    description: row.description || '',
+    whatsapp_number: row.whatsapp_number || '',
+    is_available: Boolean(row.is_available),
+    is_featured: Boolean(row.is_featured),
+    sort_order: Number(row.sort_order || 0),
+    created_at: row.created_at,
+    updated_at: row.updated_at,
+  };
+}
+
+// POST Transit Dashboard Admin Login
+app.post('/api/transit/admin/login', async (req, res) => {
+  try {
+    const { username, password } = req.body;
+    if (!username || !password) {
+      return res.status(400).json({ error: 'Username dan password wajib diisi.' });
+    }
+    const [rows] = await pool.query('SELECT * FROM admins WHERE username = ? OR email = ? LIMIT 1', [username, username]);
+    if (rows.length === 0) {
+      return res.status(401).json({ error: 'Username atau password admin salah.' });
+    }
+    const admin = rows[0];
+    if (admin.is_active === 0) {
+      return res.status(403).json({ error: 'Akun admin ini sedang dinonaktifkan.' });
+    }
+    const safeHash = admin.password.startsWith('$2y$')
+      ? admin.password.replace(/^\$2y\$/, '$2a$')
+      : admin.password;
+    const isMatch = bcrypt.compareSync(password, safeHash);
+    if (!isMatch) {
+      return res.status(401).json({ error: 'Username atau password admin salah.' });
+    }
+    const token = createTransitAdminToken(admin);
+    res.json({
+      token,
+      admin: {
+        id: admin.id,
+        username: admin.username,
+        name: admin.name || 'Administrator',
+        email: admin.email || '',
+        role: admin.role || 'admin',
+      }
+    });
+  } catch (err) {
+    console.error('Error in POST /api/transit/admin/login:', err);
+    res.status(500).json({ error: 'Gagal memproses login admin.' });
+  }
+});
+
+// GET Public Transit Rooms (or all rooms for dashboard if includeAll=1)
+app.get('/api/transit/rooms', async (req, res) => {
+  try {
+    const includeAll = req.query.includeAll === '1' || req.query.includeAll === 'true';
+    const sql = includeAll
+      ? 'SELECT * FROM transit_rooms ORDER BY sort_order ASC, id DESC'
+      : 'SELECT * FROM transit_rooms WHERE is_available = 1 ORDER BY is_featured DESC, sort_order ASC, id DESC';
+    const [rows] = await pool.query(sql);
+    res.json(rows.map(formatTransitRoomRow));
+  } catch (err) {
+    console.error('Error in GET /api/transit/rooms:', err);
+    res.status(500).json({ error: 'Gagal memuat daftar kamar transit.' });
+  }
+});
+
+// POST Create Transit Room (Admin)
+app.post('/api/transit/rooms', requireTransitAdmin, async (req, res) => {
+  try {
+    const {
+      name, location, address, room_type, capacity, size_sqm,
+      price_3h, price_6h, price_12h, price_24h,
+      image, images, facilities, description, whatsapp_number,
+      is_available, is_featured, sort_order
+    } = req.body;
+
+    if (!name || !String(name).trim()) {
+      return res.status(400).json({ error: 'Nama kamar transit wajib diisi.' });
+    }
+
+    const slug = slugifyForUrl(name);
+    const imagesJson = JSON.stringify(Array.isArray(images) ? images.filter(Boolean) : (image ? [image] : []));
+    const facilitiesJson = JSON.stringify(Array.isArray(facilities) ? facilities.filter(Boolean) : []);
+
+    const [result] = await pool.query(
+      `INSERT INTO transit_rooms
+        (name, slug, location, address, room_type, capacity, size_sqm, price_3h, price_6h, price_12h, price_24h, image, images, facilities, description, whatsapp_number, is_available, is_featured, sort_order)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        String(name).trim(),
+        slug,
+        location || 'Jakarta',
+        address || '',
+        room_type || 'Deluxe Transit',
+        Number(capacity || 2),
+        Number(size_sqm || 18),
+        Number(price_3h || 0),
+        Number(price_6h || 0),
+        Number(price_12h || 0),
+        Number(price_24h || 0),
+        image || (Array.isArray(images) && images[0] ? images[0] : ''),
+        imagesJson,
+        facilitiesJson,
+        description || '',
+        whatsapp_number || '',
+        is_available === false ? 0 : 1,
+        is_featured ? 1 : 0,
+        Number(sort_order || 0)
+      ]
+    );
+
+    const [createdRows] = await pool.query('SELECT * FROM transit_rooms WHERE id = ?', [result.insertId]);
+    res.status(201).json(formatTransitRoomRow(createdRows[0]));
+  } catch (err) {
+    console.error('Error in POST /api/transit/rooms:', err);
+    res.status(500).json({ error: 'Gagal menambahkan kamar transit.' });
+  }
+});
+
+// PUT Update Transit Room (Admin)
+app.put('/api/transit/rooms/:id', requireTransitAdmin, async (req, res) => {
+  try {
+    const roomId = Number(req.params.id);
+    if (!roomId) return res.status(400).json({ error: 'ID kamar tidak valid.' });
+
+    const [existing] = await pool.query('SELECT * FROM transit_rooms WHERE id = ?', [roomId]);
+    if (existing.length === 0) return res.status(404).json({ error: 'Kamar transit tidak ditemukan.' });
+    const prev = formatTransitRoomRow(existing[0]);
+
+    const body = req.body;
+    const nextName = body.name !== undefined ? String(body.name).trim() : prev.name;
+    const nextImages = body.images !== undefined ? (Array.isArray(body.images) ? body.images.filter(Boolean) : []) : prev.images;
+    const nextFacilities = body.facilities !== undefined ? (Array.isArray(body.facilities) ? body.facilities.filter(Boolean) : []) : prev.facilities;
+    const nextImage = body.image !== undefined ? body.image : (nextImages[0] || prev.image);
+
+    await pool.query(
+      `UPDATE transit_rooms
+       SET name = ?, slug = ?, location = ?, address = ?, room_type = ?, capacity = ?, size_sqm = ?,
+           price_3h = ?, price_6h = ?, price_12h = ?, price_24h = ?,
+           image = ?, images = ?, facilities = ?, description = ?, whatsapp_number = ?,
+           is_available = ?, is_featured = ?, sort_order = ?
+       WHERE id = ?`,
+      [
+        nextName,
+        slugifyForUrl(nextName),
+        body.location !== undefined ? body.location : prev.location,
+        body.address !== undefined ? body.address : prev.address,
+        body.room_type !== undefined ? body.room_type : prev.room_type,
+        body.capacity !== undefined ? Number(body.capacity) : prev.capacity,
+        body.size_sqm !== undefined ? Number(body.size_sqm) : prev.size_sqm,
+        body.price_3h !== undefined ? Number(body.price_3h) : prev.price_3h,
+        body.price_6h !== undefined ? Number(body.price_6h) : prev.price_6h,
+        body.price_12h !== undefined ? Number(body.price_12h) : prev.price_12h,
+        body.price_24h !== undefined ? Number(body.price_24h) : prev.price_24h,
+        nextImage,
+        JSON.stringify(nextImages),
+        JSON.stringify(nextFacilities),
+        body.description !== undefined ? body.description : prev.description,
+        body.whatsapp_number !== undefined ? body.whatsapp_number : prev.whatsapp_number,
+        body.is_available !== undefined ? (body.is_available ? 1 : 0) : (prev.is_available ? 1 : 0),
+        body.is_featured !== undefined ? (body.is_featured ? 1 : 0) : (prev.is_featured ? 1 : 0),
+        body.sort_order !== undefined ? Number(body.sort_order) : prev.sort_order,
+        roomId
+      ]
+    );
+
+    const [updatedRows] = await pool.query('SELECT * FROM transit_rooms WHERE id = ?', [roomId]);
+    res.json(formatTransitRoomRow(updatedRows[0]));
+  } catch (err) {
+    console.error('Error in PUT /api/transit/rooms/:id:', err);
+    res.status(500).json({ error: 'Gagal memperbarui kamar transit.' });
+  }
+});
+
+// DELETE Transit Room (Admin)
+app.delete('/api/transit/rooms/:id', requireTransitAdmin, async (req, res) => {
+  try {
+    const roomId = Number(req.params.id);
+    await pool.query('DELETE FROM transit_rooms WHERE id = ?', [roomId]);
+    res.json({ success: true });
+  } catch (err) {
+    console.error('Error in DELETE /api/transit/rooms/:id:', err);
+    res.status(500).json({ error: 'Gagal menghapus kamar transit.' });
+  }
+});
+
+// POST Create Transit Booking (Public Guest Booking)
+app.post('/api/transit/bookings', async (req, res) => {
+  try {
+    const {
+      room_id, guest_name, guest_phone, guest_email,
+      duration_hours, check_in_date, check_in_time,
+      payment_method, notes
+    } = req.body;
+
+    const validDurations = [3, 6, 12, 24];
+    const dur = Number(duration_hours);
+    if (!room_id || !guest_name || !guest_phone || !validDurations.includes(dur) || !check_in_date || !check_in_time) {
+      return res.status(400).json({ error: 'Mohon lengkapi nama, nomor WhatsApp, kamar, paket durasi (3/6/12/24 jam), dan jadwal check-in.' });
+    }
+
+    const [roomRows] = await pool.query('SELECT * FROM transit_rooms WHERE id = ? LIMIT 1', [Number(room_id)]);
+    if (roomRows.length === 0) {
+      return res.status(404).json({ error: 'Kamar transit tidak ditemukan.' });
+    }
+    const room = formatTransitRoomRow(roomRows[0]);
+    if (!room.is_available) {
+      return res.status(409).json({ error: 'Maaf, kamar transit ini sedang tidak tersedia.' });
+    }
+
+    const priceMap = {
+      3: room.price_3h,
+      6: room.price_6h,
+      12: room.price_12h,
+      24: room.price_24h,
+    };
+    const amount = Number(priceMap[dur] || 0);
+    if (amount <= 0) {
+      return res.status(400).json({ error: `Paket ${dur} jam belum tersedia untuk kamar ini.` });
+    }
+
+    // Compute check-out time cleanly
+    let checkOutAt = '';
+    try {
+      const startDt = new Date(`${check_in_date}T${check_in_time}:00`);
+      if (!isNaN(startDt.getTime())) {
+        const endDt = new Date(startDt.getTime() + dur * 60 * 60 * 1000);
+        const pad = (n) => String(n).padStart(2, '0');
+        checkOutAt = `${endDt.getFullYear()}-${pad(endDt.getMonth() + 1)}-${pad(endDt.getDate())} ${pad(endDt.getHours())}:${pad(endDt.getMinutes())}`;
+      }
+    } catch {
+      checkOutAt = '';
+    }
+
+    const dateTag = String(check_in_date).replace(/-/g, '');
+    const randTag = Math.random().toString(36).substring(2, 6).toUpperCase();
+    const reference = `TRS-${dateTag}-${randTag}`;
+    const method = payment_method || 'whatsapp';
+
+    const [result] = await pool.query(
+      `INSERT INTO transit_bookings
+        (reference, room_id, room_name, location, guest_name, guest_phone, guest_email, duration_hours, check_in_date, check_in_time, check_out_at, amount, payment_method, payment_status, status, notes)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unpaid', 'pending', ?)`,
+      [
+        reference,
+        room.id,
+        room.name,
+        room.location,
+        String(guest_name).trim(),
+        String(guest_phone).trim(),
+        guest_email ? String(guest_email).trim() : null,
+        dur,
+        String(check_in_date),
+        String(check_in_time),
+        checkOutAt,
+        amount,
+        method,
+        notes ? String(notes).trim() : null
+      ]
+    );
+
+    const [created] = await pool.query('SELECT * FROM transit_bookings WHERE id = ?', [result.insertId]);
+    res.status(201).json({
+      success: true,
+      booking: created[0],
+      whatsapp_number: room.whatsapp_number || '6281234567890'
+    });
+  } catch (err) {
+    console.error('Error in POST /api/transit/bookings:', err);
+    res.status(500).json({ error: 'Gagal menyimpan pesanan transit.' });
+  }
+});
+
+// GET Transit Bookings (Admin Dashboard)
+app.get('/api/transit/bookings', requireTransitAdmin, async (req, res) => {
+  try {
+    const { status, payment_status, duration_hours, search } = req.query;
+    const conditions = [];
+    const params = [];
+
+    if (status && status !== 'all') {
+      conditions.push('status = ?');
+      params.push(status);
+    }
+    if (payment_status && payment_status !== 'all') {
+      conditions.push('payment_status = ?');
+      params.push(payment_status);
+    }
+    if (duration_hours && duration_hours !== 'all') {
+      conditions.push('duration_hours = ?');
+      params.push(Number(duration_hours));
+    }
+    if (search && String(search).trim()) {
+      const q = `%${String(search).trim()}%`;
+      conditions.push('(reference LIKE ? OR guest_name LIKE ? OR guest_phone LIKE ? OR room_name LIKE ?)');
+      params.push(q, q, q, q);
+    }
+
+    const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const [rows] = await pool.query(
+      `SELECT * FROM transit_bookings ${whereClause} ORDER BY created_at DESC LIMIT 300`,
+      params
+    );
+    res.json(rows);
+  } catch (err) {
+    console.error('Error in GET /api/transit/bookings:', err);
+    res.status(500).json({ error: 'Gagal memuat pesanan transit.' });
+  }
+});
+
+// PATCH Update Transit Booking Status / Payment Status (Admin Dashboard)
+app.patch('/api/transit/bookings/:id', requireTransitAdmin, async (req, res) => {
+  try {
+    const bookingId = Number(req.params.id);
+    const { status, payment_status, payment_method, notes } = req.body;
+    const [existing] = await pool.query('SELECT * FROM transit_bookings WHERE id = ?', [bookingId]);
+    if (existing.length === 0) return res.status(404).json({ error: 'Pesanan transit tidak ditemukan.' });
+    const prev = existing[0];
+
+    await pool.query(
+      `UPDATE transit_bookings SET status = ?, payment_status = ?, payment_method = ?, notes = ? WHERE id = ?`,
+      [
+        status !== undefined ? status : prev.status,
+        payment_status !== undefined ? payment_status : prev.payment_status,
+        payment_method !== undefined ? payment_method : prev.payment_method,
+        notes !== undefined ? notes : prev.notes,
+        bookingId
+      ]
+    );
+    const [updated] = await pool.query('SELECT * FROM transit_bookings WHERE id = ?', [bookingId]);
+    res.json(updated[0]);
+  } catch (err) {
+    console.error('Error in PATCH /api/transit/bookings/:id:', err);
+    res.status(500).json({ error: 'Gagal memperbarui status pesanan transit.' });
+  }
+});
+
+// DELETE Transit Booking (Admin Dashboard)
+app.delete('/api/transit/bookings/:id', requireTransitAdmin, async (req, res) => {
+  try {
+    const bookingId = Number(req.params.id);
+    await pool.query('DELETE FROM transit_bookings WHERE id = ?', [bookingId]);
+    res.json({ success: true });
+  } catch (err) {
+    console.error('Error in DELETE /api/transit/bookings/:id:', err);
+    res.status(500).json({ error: 'Gagal menghapus pesanan transit.' });
+  }
+});
+
+// GET Transit Dashboard Stats (Admin)
+app.get('/api/transit/admin/stats', requireTransitAdmin, async (req, res) => {
+  try {
+    const [roomStats] = await pool.query(
+      'SELECT COUNT(*) AS total_rooms, SUM(CASE WHEN is_available = 1 THEN 1 ELSE 0 END) AS available_rooms FROM transit_rooms'
+    );
+    const [bookingStats] = await pool.query(`
+      SELECT
+        COUNT(*) AS total_bookings,
+        SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending_bookings,
+        SUM(CASE WHEN status = 'confirmed' THEN 1 ELSE 0 END) AS confirmed_bookings,
+        SUM(CASE WHEN status = 'checked_in' THEN 1 ELSE 0 END) AS active_checkins,
+        SUM(CASE WHEN status = 'checked_out' THEN 1 ELSE 0 END) AS completed_bookings,
+        SUM(CASE WHEN payment_status = 'paid' THEN amount ELSE 0 END) AS total_revenue,
+        SUM(CASE WHEN DATE(created_at) = CURDATE() THEN 1 ELSE 0 END) AS today_bookings,
+        SUM(CASE WHEN DATE(created_at) = CURDATE() AND payment_status = 'paid' THEN amount ELSE 0 END) AS today_revenue,
+        SUM(CASE WHEN duration_hours = 3 THEN 1 ELSE 0 END) AS count_3h,
+        SUM(CASE WHEN duration_hours = 6 THEN 1 ELSE 0 END) AS count_6h,
+        SUM(CASE WHEN duration_hours = 12 THEN 1 ELSE 0 END) AS count_12h,
+        SUM(CASE WHEN duration_hours = 24 THEN 1 ELSE 0 END) AS count_24h
+      FROM transit_bookings
+    `);
+    res.json({
+      total_rooms: Number(roomStats[0]?.total_rooms || 0),
+      available_rooms: Number(roomStats[0]?.available_rooms || 0),
+      total_bookings: Number(bookingStats[0]?.total_bookings || 0),
+      pending_bookings: Number(bookingStats[0]?.pending_bookings || 0),
+      confirmed_bookings: Number(bookingStats[0]?.confirmed_bookings || 0),
+      active_checkins: Number(bookingStats[0]?.active_checkins || 0),
+      completed_bookings: Number(bookingStats[0]?.completed_bookings || 0),
+      total_revenue: Number(bookingStats[0]?.total_revenue || 0),
+      today_bookings: Number(bookingStats[0]?.today_bookings || 0),
+      today_revenue: Number(bookingStats[0]?.today_revenue || 0),
+      breakdown: {
+        '3h': Number(bookingStats[0]?.count_3h || 0),
+        '6h': Number(bookingStats[0]?.count_6h || 0),
+        '12h': Number(bookingStats[0]?.count_12h || 0),
+        '24h': Number(bookingStats[0]?.count_24h || 0),
+      }
+    });
+  } catch (err) {
+    console.error('Error in GET /api/transit/admin/stats:', err);
+    res.status(500).json({ error: 'Gagal memuat statistik transit.' });
   }
 });
 

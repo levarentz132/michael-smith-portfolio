@@ -17,6 +17,7 @@ import {
   Zap,
   Settings,
   ShoppingCart,
+  Clock,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import type { Property, WebsiteSettings } from '../api';
@@ -439,6 +440,30 @@ export const MobileAppHome: React.FC<MobileAppHomeProps> = ({
         </div>
 
         <ChevronRight size={16} className="text-rose-400 shrink-0" />
+      </div>
+
+      {/* 2b. TRANSIT ROOM QUICK ENTRY (3h / 6h / 12h / 24h) */}
+      <div
+        onClick={() => navigate('/transit')}
+        className="mx-3 mt-2.5 p-3 rounded-2xl bg-gradient-to-r from-amber-500/15 via-[#111827] to-amber-500/10 border border-amber-400/35 flex items-center justify-between gap-2.5 shadow-lg cursor-pointer active:scale-[0.99] transition-all"
+      >
+        <div className="flex items-center gap-2.5 min-w-0">
+          <div className="w-9 h-9 rounded-xl bg-amber-400/20 border border-amber-400/40 flex items-center justify-center text-amber-300 shrink-0">
+            <Clock size={18} />
+          </div>
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <span className="text-xs font-black text-white truncate">Kamar Transit 3 • 6 • 12 • 24 Jam</span>
+              <span className="px-1.5 py-0.2 rounded-full bg-amber-400 text-slate-950 text-[8px] font-black uppercase shrink-0">
+                Baru
+              </span>
+            </div>
+            <p className="text-[10px] text-slate-300 truncate">
+              Check-in fleksibel 24/7 • Tanpa deposit • Privasi terjaga
+            </p>
+          </div>
+        </div>
+        <ChevronRight size={16} className="text-amber-400 shrink-0" />
       </div>
 
       {/* 3. HERO QUICK SHORTCUTS & CATEGORIES (Kategori Daerah Saja) */}
