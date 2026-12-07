@@ -290,6 +290,30 @@ async function initializeDatabase() {
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     `);
 
+    // Create transit_branches table for branch-level admin & room scoping
+    await dbConnection.query(`
+      CREATE TABLE IF NOT EXISTS transit_branches (
+        \`id\` INT AUTO_INCREMENT PRIMARY KEY,
+        \`name\` VARCHAR(150) NOT NULL,
+        \`city\` VARCHAR(100) DEFAULT 'Jakarta',
+        \`address\` TEXT DEFAULT NULL,
+        \`phone\` VARCHAR(50) DEFAULT NULL,
+        \`is_active\` TINYINT(1) DEFAULT 1,
+        \`created_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    `);
+
+    const [branchCountRows] = await dbConnection.query('SELECT COUNT(*) AS count FROM transit_branches');
+    if (branchCountRows[0].count === 0) {
+      await dbConnection.query(
+        `INSERT INTO transit_branches (name, city, address) VALUES
+          ('Cabang Greenville / Mangga', 'Jakarta Barat', 'Kawasan Greenville, Duri Kepa, Jakarta Barat'),
+          ('Cabang Pesing Baru', 'Jakarta Barat', 'Pesing Baru, Grogol Petamburan, Jakarta Barat'),
+          ('Cabang Apartemen Sedayu', 'Jakarta Barat', 'Cengkareng, Jakarta Barat'),
+          ('Cabang Palembang', 'Palembang', 'Pakjo / Rajawali, Palembang')`
+      );
+    }
+
     // Ensure Front Office columns exist on transit_rooms and transit_bookings
     const ensureColumn = async (table, col, defSql) => {
       const [cols] = await dbConnection.query(`SHOW COLUMNS FROM ${table} LIKE ?`, [col]);
@@ -297,8 +321,10 @@ async function initializeDatabase() {
         await dbConnection.query(`ALTER TABLE ${table} ADD COLUMN \`${col}\` ${defSql}`);
       }
     };
+    await ensureColumn('transit_rooms', 'branch_id', 'INT DEFAULT NULL');
     await ensureColumn('transit_rooms', 'room_code', "VARCHAR(50) DEFAULT NULL");
     await ensureColumn('transit_rooms', 'room_status', "VARCHAR(32) DEFAULT 'available'");
+    await ensureColumn('transit_bookings', 'branch_id', 'INT DEFAULT NULL');
     await ensureColumn('transit_bookings', 'guest_id_number', "VARCHAR(64) DEFAULT NULL");
     await ensureColumn('transit_bookings', 'source', "VARCHAR(32) DEFAULT 'website'");
     await ensureColumn('transit_bookings', 'actual_check_in', "DATETIME DEFAULT NULL");
@@ -3135,6 +3161,8 @@ function createTransitAdminToken(admin) {
     username: admin.username,
     name: admin.name || 'Administrator',
     role: admin.role || 'admin',
+    branch_id: admin.branch_id ? Number(admin.branch_id) : null,
+    branch_name: admin.branch_name || null,
     exp: Date.now() + 7 * 24 * 60 * 60 * 1000
   };
   const payloadB64 = Buffer.from(JSON.stringify(payloadObj)).toString('base64url');
@@ -3168,6 +3196,18 @@ function requireTransitAdmin(req, res, next) {
   next();
 }
 
+function resolveEffectiveBranchId(req) {
+  if (req.transitAdmin && req.transitAdmin.branch_id) {
+    return Number(req.transitAdmin.branch_id);
+  }
+  const q = req.query?.branch_id ?? req.body?.branch_id;
+  if (q !== undefined && q !== null && q !== '' && q !== 'all') {
+    const n = Number(q);
+    if (!isNaN(n) && n > 0) return n;
+  }
+  return null;
+}
+
 function formatTransitRoomRow(row) {
   let images = [];
   let facilities = [];
@@ -3189,6 +3229,8 @@ function formatTransitRoomRow(row) {
   const mainImage = normalizeUrl(row.image) || (images[0] ? normalizeUrl(images[0]) : '');
   return {
     id: row.id,
+    branch_id: row.branch_id ? Number(row.branch_id) : null,
+    branch_name: row.branch_name || null,
     room_code: row.room_code || `TR-${String(row.id).padStart(3, '0')}`,
     room_status: row.room_status || (row.is_available ? 'available' : 'maintenance'),
     name: row.name,
@@ -3222,7 +3264,14 @@ app.post('/api/transit/admin/login', async (req, res) => {
     if (!username || !password) {
       return res.status(400).json({ error: 'Username dan password wajib diisi.' });
     }
-    const [rows] = await pool.query('SELECT * FROM admins WHERE username = ? OR email = ? LIMIT 1', [username, username]);
+    const [rows] = await pool.query(
+      `SELECT a.*, b.name AS branch_name
+       FROM admins a
+       LEFT JOIN transit_branches b ON b.id = a.branch_id
+       WHERE a.username = ? OR a.email = ?
+       LIMIT 1`,
+      [username, username]
+    );
     if (rows.length === 0) {
       return res.status(401).json({ error: 'Username atau password admin salah.' });
     }
@@ -3246,6 +3295,8 @@ app.post('/api/transit/admin/login', async (req, res) => {
         name: admin.name || 'Administrator',
         email: admin.email || '',
         role: admin.role || 'admin',
+        branch_id: admin.branch_id ? Number(admin.branch_id) : null,
+        branch_name: admin.branch_name || null,
       }
     });
   } catch (err) {
@@ -3254,14 +3305,37 @@ app.post('/api/transit/admin/login', async (req, res) => {
   }
 });
 
-// GET Public Transit Rooms (or all rooms for dashboard if includeAll=1)
+// GET Public Transit Rooms (or branch-scoped rooms for dashboard if includeAll=1)
 app.get('/api/transit/rooms', async (req, res) => {
   try {
     const includeAll = req.query.includeAll === '1' || req.query.includeAll === 'true';
-    const sql = includeAll
-      ? 'SELECT * FROM transit_rooms ORDER BY sort_order ASC, id DESC'
-      : 'SELECT * FROM transit_rooms WHERE is_available = 1 ORDER BY is_featured DESC, sort_order ASC, id DESC';
-    const [rows] = await pool.query(sql);
+    const authHeader = req.headers.authorization || '';
+    const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const headerToken = req.headers['x-transit-admin-token'] || bearerToken;
+    const decodedAdmin = verifyTransitAdminToken(headerToken);
+    if (decodedAdmin) req.transitAdmin = decodedAdmin;
+
+    const branchId = resolveEffectiveBranchId(req);
+    const conditions = [];
+    const params = [];
+    if (!includeAll) {
+      conditions.push('r.is_available = 1');
+    }
+    if (branchId) {
+      conditions.push('r.branch_id = ?');
+      params.push(branchId);
+    }
+    const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const orderClause = includeAll
+      ? 'ORDER BY r.sort_order ASC, r.id DESC'
+      : 'ORDER BY r.is_featured DESC, r.sort_order ASC, r.id DESC';
+    const [rows] = await pool.query(
+      `SELECT r.*, b.name AS branch_name
+       FROM transit_rooms r
+       LEFT JOIN transit_branches b ON b.id = r.branch_id
+       ${whereClause} ${orderClause}`,
+      params
+    );
     res.json(rows.map(formatTransitRoomRow));
   } catch (err) {
     console.error('Error in GET /api/transit/rooms:', err);
@@ -3272,8 +3346,9 @@ app.get('/api/transit/rooms', async (req, res) => {
 // POST Create Transit Room (Admin)
 app.post('/api/transit/rooms', requireTransitAdmin, async (req, res) => {
   try {
+    const effectiveBranchId = resolveEffectiveBranchId(req);
     const {
-      room_code, room_status,
+      branch_id, room_code, room_status,
       name, location, address, room_type, capacity, size_sqm,
       price_3h, price_6h, price_12h, price_24h,
       image, images, facilities, description, whatsapp_number,
@@ -3284,15 +3359,20 @@ app.post('/api/transit/rooms', requireTransitAdmin, async (req, res) => {
       return res.status(400).json({ error: 'Nama kamar transit wajib diisi.' });
     }
 
+    const finalBranchId = req.transitAdmin?.branch_id
+      ? Number(req.transitAdmin.branch_id)
+      : (branch_id ? Number(branch_id) : effectiveBranchId);
+
     const slug = slugifyForUrl(name);
     const imagesJson = JSON.stringify(Array.isArray(images) ? images.filter(Boolean) : (image ? [image] : []));
     const facilitiesJson = JSON.stringify(Array.isArray(facilities) ? facilities.filter(Boolean) : []);
 
     const [result] = await pool.query(
       `INSERT INTO transit_rooms
-        (room_code, room_status, name, slug, location, address, room_type, capacity, size_sqm, price_3h, price_6h, price_12h, price_24h, image, images, facilities, description, whatsapp_number, is_available, is_featured, sort_order)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        (branch_id, room_code, room_status, name, slug, location, address, room_type, capacity, size_sqm, price_3h, price_6h, price_12h, price_24h, image, images, facilities, description, whatsapp_number, is_available, is_featured, sort_order)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
+        finalBranchId || null,
         room_code ? String(room_code).trim() : null,
         room_status || 'available',
         String(name).trim(),
@@ -3341,14 +3421,19 @@ app.put('/api/transit/rooms/:id', requireTransitAdmin, async (req, res) => {
     const nextFacilities = body.facilities !== undefined ? (Array.isArray(body.facilities) ? body.facilities.filter(Boolean) : []) : prev.facilities;
     const nextImage = body.image !== undefined ? body.image : (nextImages[0] || prev.image);
 
+    const nextBranchId = req.transitAdmin?.branch_id
+      ? Number(req.transitAdmin.branch_id)
+      : (body.branch_id !== undefined ? (body.branch_id ? Number(body.branch_id) : null) : prev.branch_id);
+
     await pool.query(
       `UPDATE transit_rooms
-       SET room_code = ?, room_status = ?, name = ?, slug = ?, location = ?, address = ?, room_type = ?, capacity = ?, size_sqm = ?,
+       SET branch_id = ?, room_code = ?, room_status = ?, name = ?, slug = ?, location = ?, address = ?, room_type = ?, capacity = ?, size_sqm = ?,
            price_3h = ?, price_6h = ?, price_12h = ?, price_24h = ?,
            image = ?, images = ?, facilities = ?, description = ?, whatsapp_number = ?,
            is_available = ?, is_featured = ?, sort_order = ?
        WHERE id = ?`,
       [
+        nextBranchId,
         body.room_code !== undefined ? body.room_code : prev.room_code,
         body.room_status !== undefined ? body.room_status : prev.room_status,
         nextName,
@@ -3481,13 +3566,18 @@ app.post('/api/transit/bookings', async (req, res) => {
   }
 });
 
-// GET Transit Bookings (Admin Dashboard)
+// GET Transit Bookings (Admin Dashboard — branch-scoped automatically)
 app.get('/api/transit/bookings', requireTransitAdmin, async (req, res) => {
   try {
     const { status, payment_status, duration_hours, search } = req.query;
+    const branchId = resolveEffectiveBranchId(req);
     const conditions = [];
     const params = [];
 
+    if (branchId) {
+      conditions.push('(branch_id = ? OR room_id IN (SELECT id FROM transit_rooms WHERE branch_id = ?))');
+      params.push(branchId, branchId);
+    }
     if (status && status !== 'all') {
       conditions.push('status = ?');
       params.push(status);
@@ -3679,10 +3769,10 @@ app.post('/api/transit/admin/walkin', requireTransitAdmin, async (req, res) => {
 
     const [result] = await pool.query(
       `INSERT INTO transit_bookings
-        (reference, room_id, room_name, location, guest_name, guest_phone, guest_email, guest_id_number, duration_hours, check_in_date, check_in_time, check_out_at, amount, payment_method, payment_status, status, source, handled_by, actual_check_in, notes)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CASE WHEN ? = 'checked_in' THEN NOW() ELSE NULL END, ?)`,
+        (reference, branch_id, room_id, room_name, location, guest_name, guest_phone, guest_email, guest_id_number, duration_hours, check_in_date, check_in_time, check_out_at, amount, payment_method, payment_status, status, source, handled_by, actual_check_in, notes)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CASE WHEN ? = 'checked_in' THEN NOW() ELSE NULL END, ?)`,
       [
-        reference, room.id, room.name, room.location,
+        reference, room.branch_id || req.transitAdmin?.branch_id || null, room.id, room.name, room.location,
         String(guest_name).trim(), String(guest_phone).trim(),
         guest_email ? String(guest_email).trim() : null,
         guest_id_number ? String(guest_id_number).trim() : null,
@@ -3705,13 +3795,66 @@ app.post('/api/transit/admin/walkin', requireTransitAdmin, async (req, res) => {
   }
 });
 
-// GET Transit Admin Users (Staff List)
+// GET Transit Branches (Admin)
+app.get('/api/transit/admin/branches', requireTransitAdmin, async (req, res) => {
+  try {
+    const [rows] = await pool.query(
+      `SELECT b.*,
+        (SELECT COUNT(*) FROM transit_rooms r WHERE r.branch_id = b.id) AS rooms_count,
+        (SELECT COUNT(*) FROM admins a WHERE a.branch_id = b.id) AS admins_count
+       FROM transit_branches b
+       ORDER BY b.id ASC`
+    );
+    res.json(rows.map((r) => ({ ...r, is_active: Boolean(r.is_active) })));
+  } catch (err) {
+    console.error('Error in GET /api/transit/admin/branches:', err);
+    res.status(500).json({ error: 'Gagal memuat daftar cabang.' });
+  }
+});
+
+// POST Create Transit Branch (Admin)
+app.post('/api/transit/admin/branches', requireTransitAdmin, async (req, res) => {
+  try {
+    const { name, city, address, phone } = req.body;
+    if (!name || !String(name).trim()) {
+      return res.status(400).json({ error: 'Nama cabang wajib diisi.' });
+    }
+    const [result] = await pool.query(
+      'INSERT INTO transit_branches (name, city, address, phone, is_active) VALUES (?, ?, ?, ?, 1)',
+      [String(name).trim(), city || 'Jakarta', address || '', phone || '']
+    );
+    const [rows] = await pool.query('SELECT * FROM transit_branches WHERE id = ?', [result.insertId]);
+    res.status(201).json({ ...rows[0], is_active: Boolean(rows[0].is_active), rooms_count: 0, admins_count: 0 });
+  } catch (err) {
+    console.error('Error in POST /api/transit/admin/branches:', err);
+    res.status(500).json({ error: 'Gagal menambahkan cabang.' });
+  }
+});
+
+// DELETE Transit Branch (Admin)
+app.delete('/api/transit/admin/branches/:id', requireTransitAdmin, async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    await pool.query('UPDATE admins SET branch_id = NULL WHERE branch_id = ?', [id]);
+    await pool.query('UPDATE transit_rooms SET branch_id = NULL WHERE branch_id = ?', [id]);
+    await pool.query('DELETE FROM transit_branches WHERE id = ?', [id]);
+    res.json({ success: true });
+  } catch (err) {
+    console.error('Error in DELETE /api/transit/admin/branches/:id:', err);
+    res.status(500).json({ error: 'Gagal menghapus cabang.' });
+  }
+});
+
+// GET Transit Admin Users (Staff List with Branch Name)
 app.get('/api/transit/admin/users', requireTransitAdmin, async (req, res) => {
   try {
     const [rows] = await pool.query(
-      'SELECT id, username, name, email, role, is_active, created_at FROM admins ORDER BY id ASC'
+      `SELECT a.id, a.username, a.name, a.email, a.role, a.branch_id, b.name AS branch_name, a.is_active, a.created_at
+       FROM admins a
+       LEFT JOIN transit_branches b ON b.id = a.branch_id
+       ORDER BY a.id ASC`
     );
-    res.json(rows.map((r) => ({ ...r, is_active: Boolean(r.is_active) })));
+    res.json(rows.map((r) => ({ ...r, branch_id: r.branch_id ? Number(r.branch_id) : null, is_active: Boolean(r.is_active) })));
   } catch (err) {
     console.error('Error in GET /api/transit/admin/users:', err);
     res.status(500).json({ error: 'Gagal memuat daftar user admin.' });
@@ -3721,21 +3864,23 @@ app.get('/api/transit/admin/users', requireTransitAdmin, async (req, res) => {
 // POST Create Transit Admin User
 app.post('/api/transit/admin/users', requireTransitAdmin, async (req, res) => {
   try {
-    const { username, password, name, email, role } = req.body;
+    const { username, password, name, email, role, branch_id } = req.body;
     if (!username || !password || !name) {
       return res.status(400).json({ error: 'Username, nama, dan password wajib diisi.' });
     }
     const safeRole = ['owner', 'admin', 'cashier'].includes(role) ? role : 'admin';
+    const safeBranchId = branch_id ? Number(branch_id) : null;
     const hashed = bcrypt.hashSync(String(password), 10);
     const [result] = await pool.query(
-      'INSERT INTO admins (username, password, name, email, role, is_active) VALUES (?, ?, ?, ?, ?, 1)',
-      [String(username).trim(), hashed, String(name).trim(), email ? String(email).trim() : null, safeRole]
+      'INSERT INTO admins (username, password, name, email, role, branch_id, is_active) VALUES (?, ?, ?, ?, ?, ?, 1)',
+      [String(username).trim(), hashed, String(name).trim(), email ? String(email).trim() : null, safeRole, safeBranchId]
     );
     const [rows] = await pool.query(
-      'SELECT id, username, name, email, role, is_active, created_at FROM admins WHERE id = ?',
+      `SELECT a.id, a.username, a.name, a.email, a.role, a.branch_id, b.name AS branch_name, a.is_active, a.created_at
+       FROM admins a LEFT JOIN transit_branches b ON b.id = a.branch_id WHERE a.id = ?`,
       [result.insertId]
     );
-    res.status(201).json({ ...rows[0], is_active: Boolean(rows[0].is_active) });
+    res.status(201).json({ ...rows[0], branch_id: rows[0].branch_id ? Number(rows[0].branch_id) : null, is_active: Boolean(rows[0].is_active) });
   } catch (err) {
     if (err.code === 'ER_DUP_ENTRY') {
       return res.status(409).json({ error: 'Username admin sudah digunakan.' });
@@ -3745,35 +3890,37 @@ app.post('/api/transit/admin/users', requireTransitAdmin, async (req, res) => {
   }
 });
 
-// PUT Update Transit Admin User
+// PUT Update Transit Admin User (including branch_id assignment)
 app.put('/api/transit/admin/users/:id', requireTransitAdmin, async (req, res) => {
   try {
     const userId = Number(req.params.id);
-    const { name, email, role, is_active, password } = req.body;
+    const { name, email, role, branch_id, is_active, password } = req.body;
     const [existing] = await pool.query('SELECT * FROM admins WHERE id = ?', [userId]);
     if (existing.length === 0) return res.status(404).json({ error: 'User admin tidak ditemukan.' });
     const prev = existing[0];
 
     const safeRole = role && ['owner', 'admin', 'cashier'].includes(role) ? role : prev.role;
     const nextActive = is_active !== undefined ? (is_active ? 1 : 0) : prev.is_active;
+    const nextBranchId = branch_id !== undefined ? (branch_id ? Number(branch_id) : null) : prev.branch_id;
 
     if (password && String(password).trim().length >= 4) {
       const hashed = bcrypt.hashSync(String(password).trim(), 10);
       await pool.query(
-        'UPDATE admins SET name = ?, email = ?, role = ?, is_active = ?, password = ? WHERE id = ?',
-        [name !== undefined ? String(name).trim() : prev.name, email !== undefined ? email : prev.email, safeRole, nextActive, hashed, userId]
+        'UPDATE admins SET name = ?, email = ?, role = ?, branch_id = ?, is_active = ?, password = ? WHERE id = ?',
+        [name !== undefined ? String(name).trim() : prev.name, email !== undefined ? email : prev.email, safeRole, nextBranchId, nextActive, hashed, userId]
       );
     } else {
       await pool.query(
-        'UPDATE admins SET name = ?, email = ?, role = ?, is_active = ? WHERE id = ?',
-        [name !== undefined ? String(name).trim() : prev.name, email !== undefined ? email : prev.email, safeRole, nextActive, userId]
+        'UPDATE admins SET name = ?, email = ?, role = ?, branch_id = ?, is_active = ? WHERE id = ?',
+        [name !== undefined ? String(name).trim() : prev.name, email !== undefined ? email : prev.email, safeRole, nextBranchId, nextActive, userId]
       );
     }
     const [rows] = await pool.query(
-      'SELECT id, username, name, email, role, is_active, created_at FROM admins WHERE id = ?',
+      `SELECT a.id, a.username, a.name, a.email, a.role, a.branch_id, b.name AS branch_name, a.is_active, a.created_at
+       FROM admins a LEFT JOIN transit_branches b ON b.id = a.branch_id WHERE a.id = ?`,
       [userId]
     );
-    res.json({ ...rows[0], is_active: Boolean(rows[0].is_active) });
+    res.json({ ...rows[0], branch_id: rows[0].branch_id ? Number(rows[0].branch_id) : null, is_active: Boolean(rows[0].is_active) });
   } catch (err) {
     console.error('Error in PUT /api/transit/admin/users/:id:', err);
     res.status(500).json({ error: 'Gagal memperbarui user admin.' });
@@ -3795,13 +3942,18 @@ app.delete('/api/transit/admin/users/:id', requireTransitAdmin, async (req, res)
   }
 });
 
-// GET Transit Financial & Front Office Reports
+// GET Transit Financial & Front Office Reports (branch-scoped)
 app.get('/api/transit/admin/reports', requireTransitAdmin, async (req, res) => {
   try {
     const { start_date, end_date } = req.query;
+    const branchId = resolveEffectiveBranchId(req);
     const conditions = [];
     const params = [];
 
+    if (branchId) {
+      conditions.push('(branch_id = ? OR room_id IN (SELECT id FROM transit_rooms WHERE branch_id = ?))');
+      params.push(branchId, branchId);
+    }
     if (start_date) {
       conditions.push('DATE(created_at) >= ?');
       params.push(String(start_date));
@@ -3929,11 +4081,20 @@ app.delete('/api/transit/bookings/:id', requireTransitAdmin, async (req, res) =>
   }
 });
 
-// GET Transit Dashboard Stats (Admin)
+// GET Transit Dashboard Stats (Admin — branch-scoped)
 app.get('/api/transit/admin/stats', requireTransitAdmin, async (req, res) => {
   try {
+    const branchId = resolveEffectiveBranchId(req);
+    const roomWhere = branchId ? 'WHERE branch_id = ?' : '';
+    const roomParams = branchId ? [branchId] : [];
+    const bookingWhere = branchId
+      ? 'WHERE (branch_id = ? OR room_id IN (SELECT id FROM transit_rooms WHERE branch_id = ?))'
+      : '';
+    const bookingParams = branchId ? [branchId, branchId] : [];
+
     const [roomStats] = await pool.query(
-      'SELECT COUNT(*) AS total_rooms, SUM(CASE WHEN is_available = 1 THEN 1 ELSE 0 END) AS available_rooms FROM transit_rooms'
+      `SELECT COUNT(*) AS total_rooms, SUM(CASE WHEN is_available = 1 THEN 1 ELSE 0 END) AS available_rooms FROM transit_rooms ${roomWhere}`,
+      roomParams
     );
     const [bookingStats] = await pool.query(`
       SELECT
@@ -3950,7 +4111,8 @@ app.get('/api/transit/admin/stats', requireTransitAdmin, async (req, res) => {
         SUM(CASE WHEN duration_hours = 12 THEN 1 ELSE 0 END) AS count_12h,
         SUM(CASE WHEN duration_hours = 24 THEN 1 ELSE 0 END) AS count_24h
       FROM transit_bookings
-    `);
+      ${bookingWhere}
+    `, bookingParams);
     res.json({
       total_rooms: Number(roomStats[0]?.total_rooms || 0),
       available_rooms: Number(roomStats[0]?.available_rooms || 0),

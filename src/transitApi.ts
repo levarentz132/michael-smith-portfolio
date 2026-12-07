@@ -2,8 +2,21 @@ import { Capacitor } from '@capacitor/core';
 
 export type RoomHousekeepingStatus = 'available' | 'occupied' | 'dirty' | 'maintenance';
 
+export interface TransitBranch {
+  id: number;
+  name: string;
+  city: string;
+  address?: string;
+  phone?: string;
+  is_active: boolean;
+  rooms_count?: number;
+  admins_count?: number;
+}
+
 export interface TransitRoom {
   id: number;
+  branch_id?: number | null;
+  branch_name?: string | null;
   room_code?: string;
   room_status?: RoomHousekeepingStatus;
   name: string;
@@ -62,6 +75,8 @@ export interface TransitAdminUser {
   name: string;
   email: string | null;
   role: 'owner' | 'admin' | 'cashier';
+  branch_id?: number | null;
+  branch_name?: string | null;
   is_active: boolean;
   created_at?: string;
   updated_at?: string;
@@ -129,6 +144,8 @@ export interface TransitAdminSession {
     name: string;
     email: string;
     role: string;
+    branch_id?: number | null;
+    branch_name?: string | null;
   };
 }
 
@@ -187,11 +204,21 @@ export async function loginTransitAdmin(username: string, password: string): Pro
 }
 
 // --- Rooms ---
-export async function fetchTransitRooms(includeAll = false): Promise<TransitRoom[]> {
-  const qs = includeAll ? '?includeAll=1' : '';
-  const res = await fetch(`${TRANSIT_API_ORIGIN}/api/transit/rooms${qs}`, {
-    headers: { 'Accept': 'application/json' },
-  });
+export async function fetchTransitRooms(
+  includeAll = false,
+  token?: string,
+  branchId?: number | string | null
+): Promise<TransitRoom[]> {
+  const params = new URLSearchParams();
+  if (includeAll) params.set('includeAll', '1');
+  if (branchId && branchId !== 'all') params.set('branch_id', String(branchId));
+  const qs = params.toString() ? `?${params.toString()}` : '';
+  const headers: Record<string, string> = { 'Accept': 'application/json' };
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`;
+    headers['X-Transit-Admin-Token'] = token;
+  }
+  const res = await fetch(`${TRANSIT_API_ORIGIN}/api/transit/rooms${qs}`, { headers });
   return parseJsonOrThrow<TransitRoom[]>(res, 'Gagal memuat daftar kamar transit.');
 }
 
@@ -301,12 +328,13 @@ export async function createFrontDeskWalkIn(
 
 export async function fetchTransitBookings(
   token: string,
-  filters?: { status?: string; payment_status?: string; duration_hours?: string; search?: string }
+  filters?: { status?: string; payment_status?: string; duration_hours?: string; search?: string; branch_id?: number | string | null }
 ): Promise<TransitBooking[]> {
   const params = new URLSearchParams();
   if (filters?.status && filters.status !== 'all') params.set('status', filters.status);
   if (filters?.payment_status && filters.payment_status !== 'all') params.set('payment_status', filters.payment_status);
   if (filters?.duration_hours && filters.duration_hours !== 'all') params.set('duration_hours', filters.duration_hours);
+  if (filters?.branch_id && filters.branch_id !== 'all') params.set('branch_id', String(filters.branch_id));
   if (filters?.search?.trim()) params.set('search', filters.search.trim());
   const qs = params.toString() ? `?${params.toString()}` : '';
 
@@ -340,8 +368,12 @@ export async function deleteTransitBooking(token: string, bookingId: number): Pr
 }
 
 // --- Stats & Reports ---
-export async function fetchTransitAdminStats(token: string): Promise<TransitAdminStats> {
-  const res = await fetch(`${TRANSIT_API_ORIGIN}/api/transit/admin/stats`, {
+export async function fetchTransitAdminStats(
+  token: string,
+  branchId?: number | string | null
+): Promise<TransitAdminStats> {
+  const qs = branchId && branchId !== 'all' ? `?branch_id=${branchId}` : '';
+  const res = await fetch(`${TRANSIT_API_ORIGIN}/api/transit/admin/stats${qs}`, {
     headers: adminHeaders(token),
   });
   return parseJsonOrThrow<TransitAdminStats>(res, 'Gagal memuat statistik transit.');
@@ -349,16 +381,45 @@ export async function fetchTransitAdminStats(token: string): Promise<TransitAdmi
 
 export async function fetchTransitReports(
   token: string,
-  range?: { start_date?: string; end_date?: string }
+  range?: { start_date?: string; end_date?: string; branch_id?: number | string | null }
 ): Promise<TransitReportData> {
   const params = new URLSearchParams();
   if (range?.start_date) params.set('start_date', range.start_date);
   if (range?.end_date) params.set('end_date', range.end_date);
+  if (range?.branch_id && range.branch_id !== 'all') params.set('branch_id', String(range.branch_id));
   const qs = params.toString() ? `?${params.toString()}` : '';
   const res = await fetch(`${TRANSIT_API_ORIGIN}/api/transit/admin/reports${qs}`, {
     headers: adminHeaders(token),
   });
   return parseJsonOrThrow<TransitReportData>(res, 'Gagal memuat laporan transit.');
+}
+
+// --- Branches ---
+export async function fetchTransitBranches(token: string): Promise<TransitBranch[]> {
+  const res = await fetch(`${TRANSIT_API_ORIGIN}/api/transit/admin/branches`, {
+    headers: adminHeaders(token),
+  });
+  return parseJsonOrThrow<TransitBranch[]>(res, 'Gagal memuat daftar cabang.');
+}
+
+export async function createTransitBranch(
+  token: string,
+  payload: { name: string; city?: string; address?: string; phone?: string }
+): Promise<TransitBranch> {
+  const res = await fetch(`${TRANSIT_API_ORIGIN}/api/transit/admin/branches`, {
+    method: 'POST',
+    headers: adminHeaders(token),
+    body: JSON.stringify(payload),
+  });
+  return parseJsonOrThrow<TransitBranch>(res, 'Gagal menambahkan cabang.');
+}
+
+export async function deleteTransitBranch(token: string, branchId: number): Promise<void> {
+  const res = await fetch(`${TRANSIT_API_ORIGIN}/api/transit/admin/branches/${branchId}`, {
+    method: 'DELETE',
+    headers: adminHeaders(token),
+  });
+  await parseJsonOrThrow(res, 'Gagal menghapus cabang.');
 }
 
 // --- Admin Users (Staff) ---
@@ -371,7 +432,7 @@ export async function fetchTransitAdminUsers(token: string): Promise<TransitAdmi
 
 export async function createTransitAdminUser(
   token: string,
-  payload: { username: string; password: string; name: string; email?: string; role: 'owner' | 'admin' | 'cashier' }
+  payload: { username: string; password: string; name: string; email?: string; role: 'owner' | 'admin' | 'cashier'; branch_id?: number | null }
 ): Promise<TransitAdminUser> {
   const res = await fetch(`${TRANSIT_API_ORIGIN}/api/transit/admin/users`, {
     method: 'POST',
@@ -384,7 +445,7 @@ export async function createTransitAdminUser(
 export async function updateTransitAdminUser(
   token: string,
   userId: number,
-  payload: { name?: string; email?: string; role?: 'owner' | 'admin' | 'cashier'; is_active?: boolean; password?: string }
+  payload: { name?: string; email?: string; role?: 'owner' | 'admin' | 'cashier'; branch_id?: number | null; is_active?: boolean; password?: string }
 ): Promise<TransitAdminUser> {
   const res = await fetch(`${TRANSIT_API_ORIGIN}/api/transit/admin/users/${userId}`, {
     method: 'PUT',

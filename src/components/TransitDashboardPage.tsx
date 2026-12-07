@@ -56,12 +56,16 @@ import {
   createTransitAdminUser,
   updateTransitAdminUser,
   deleteTransitAdminUser,
+  fetchTransitBranches,
+  createTransitBranch,
+  deleteTransitBranch,
   type TransitAdminSession,
   type TransitRoom,
   type TransitBooking,
   type TransitAdminStats,
   type TransitReportData,
   type TransitAdminUser,
+  type TransitBranch,
   type RoomHousekeepingStatus,
 } from '../transitApi';
 
@@ -130,6 +134,7 @@ const ROOM_STATUS_META: Record<
 };
 
 const EMPTY_ROOM_FORM = {
+  branch_id: '' as string | number,
   room_code: '',
   room_status: 'available' as RoomHousekeepingStatus,
   name: '',
@@ -172,6 +177,7 @@ const EMPTY_ADMIN_FORM = {
   name: '',
   email: '',
   role: 'admin' as 'owner' | 'admin' | 'cashier',
+  branch_id: '' as string | number,
   password: '',
   is_active: true,
 };
@@ -194,6 +200,11 @@ export const TransitDashboardPage: React.FC = () => {
   const [rooms, setRooms] = useState<TransitRoom[]>([]);
   const [bookings, setBookings] = useState<TransitBooking[]>([]);
   const [adminUsers, setAdminUsers] = useState<TransitAdminUser[]>([]);
+  const [branches, setBranches] = useState<TransitBranch[]>([]);
+  const [selectedBranchFilter, setSelectedBranchFilter] = useState<string>('all');
+  const [newBranchName, setNewBranchName] = useState('');
+  const [newBranchCity, setNewBranchCity] = useState('Jakarta Barat');
+  const [savingBranch, setSavingBranch] = useState(false);
   const [reportData, setReportData] = useState<TransitReportData | null>(null);
   const [loadingData, setLoadingData] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -236,24 +247,32 @@ export const TransitDashboardPage: React.FC = () => {
     setAdminSession(null);
   };
 
+  const effectiveBranchFilter = adminSession?.admin.branch_id
+    ? String(adminSession.admin.branch_id)
+    : selectedBranchFilter;
+
   const loadAllData = useCallback(async () => {
     if (!adminSession?.token) return;
     setLoadingData(true);
     try {
+      const branchParam = effectiveBranchFilter !== 'all' ? effectiveBranchFilter : undefined;
       const results = await Promise.allSettled([
-        fetchTransitAdminStats(adminSession.token),
-        fetchTransitRooms(true),
+        fetchTransitAdminStats(adminSession.token, branchParam),
+        fetchTransitRooms(true, adminSession.token, branchParam),
         fetchTransitBookings(adminSession.token, {
           status: statusFilter,
           payment_status: paymentFilter,
           duration_hours: durationFilter,
           search: searchQuery,
+          branch_id: branchParam,
         }),
         fetchTransitAdminUsers(adminSession.token),
         fetchTransitReports(adminSession.token, {
           start_date: reportStart || undefined,
           end_date: reportEnd || undefined,
+          branch_id: branchParam,
         }),
+        fetchTransitBranches(adminSession.token),
       ]);
 
       const authError = results.find(
@@ -271,6 +290,7 @@ export const TransitDashboardPage: React.FC = () => {
       if (results[2].status === 'fulfilled') setBookings(results[2].value);
       if (results[3].status === 'fulfilled') setAdminUsers(results[3].value);
       if (results[4].status === 'fulfilled') setReportData(results[4].value);
+      if (results[5].status === 'fulfilled') setBranches(results[5].value);
 
       const firstErr = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
       if (firstErr) {
@@ -279,7 +299,7 @@ export const TransitDashboardPage: React.FC = () => {
     } finally {
       setLoadingData(false);
     }
-  }, [adminSession?.token, statusFilter, paymentFilter, durationFilter, searchQuery, reportStart, reportEnd]);
+  }, [adminSession?.token, effectiveBranchFilter, statusFilter, paymentFilter, durationFilter, searchQuery, reportStart, reportEnd]);
 
   useEffect(() => {
     if (adminSession?.token) {
@@ -361,6 +381,7 @@ export const TransitDashboardPage: React.FC = () => {
     setEditingRoom(null);
     setRoomForm({
       ...EMPTY_ROOM_FORM,
+      branch_id: adminSession?.admin.branch_id || (selectedBranchFilter !== 'all' ? selectedBranchFilter : ''),
       room_code: `TR-${String(rooms.length + 1).padStart(3, '0')}`,
     });
     setRoomModalOpen(true);
@@ -369,6 +390,7 @@ export const TransitDashboardPage: React.FC = () => {
   const openEditRoom = (room: TransitRoom) => {
     setEditingRoom(room);
     setRoomForm({
+      branch_id: room.branch_id || '',
       room_code: room.room_code || `TR-${String(room.id).padStart(3, '0')}`,
       room_status: room.room_status || 'available',
       name: room.name,
@@ -417,6 +439,7 @@ export const TransitDashboardPage: React.FC = () => {
         .map((s) => s.trim())
         .filter(Boolean);
       const payload = {
+        branch_id: roomForm.branch_id ? Number(roomForm.branch_id) : null,
         room_code: roomForm.room_code.trim(),
         room_status: roomForm.room_status,
         name: roomForm.name.trim(),
@@ -532,10 +555,42 @@ export const TransitDashboardPage: React.FC = () => {
       name: u.name,
       email: u.email || '',
       role: u.role || 'admin',
+      branch_id: u.branch_id || '',
       password: '',
       is_active: u.is_active,
     });
     setAdminModalOpen(true);
+  };
+
+  const handleCreateBranch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adminSession?.token || !newBranchName.trim()) return;
+    setSavingBranch(true);
+    try {
+      await createTransitBranch(adminSession.token, {
+        name: newBranchName.trim(),
+        city: newBranchCity.trim() || 'Jakarta',
+      });
+      setNewBranchName('');
+      showToast('Cabang baru berhasil ditambahkan.');
+      await loadAllData();
+    } catch (err: any) {
+      showToast(err.message || 'Gagal menambah cabang.');
+    } finally {
+      setSavingBranch(false);
+    }
+  };
+
+  const handleDeleteBranch = async (b: TransitBranch) => {
+    if (!adminSession?.token) return;
+    if (!confirm(`Hapus cabang "${b.name}"? Admin & kamar cabang ini akan diset ke Semua Cabang.`)) return;
+    try {
+      await deleteTransitBranch(adminSession.token, b.id);
+      showToast('Cabang dihapus.');
+      await loadAllData();
+    } catch (err: any) {
+      showToast(err.message || 'Gagal menghapus cabang.');
+    }
   };
 
   const handleSaveAdminUser = async (e: React.FormEvent) => {
@@ -543,11 +598,13 @@ export const TransitDashboardPage: React.FC = () => {
     if (!adminSession?.token) return;
     setSavingAdmin(true);
     try {
+      const branchIdVal = adminForm.branch_id ? Number(adminForm.branch_id) : null;
       if (editingAdmin) {
         await updateTransitAdminUser(adminSession.token, editingAdmin.id, {
           name: adminForm.name.trim(),
           email: adminForm.email.trim(),
           role: adminForm.role,
+          branch_id: branchIdVal,
           is_active: adminForm.is_active,
           password: adminForm.password.trim() || undefined,
         });
@@ -558,6 +615,7 @@ export const TransitDashboardPage: React.FC = () => {
           name: adminForm.name.trim(),
           email: adminForm.email.trim() || undefined,
           role: adminForm.role,
+          branch_id: branchIdVal,
           password: adminForm.password,
         });
         showToast(`User admin "${adminForm.username}" ditambahkan.`);
@@ -852,11 +910,32 @@ export const TransitDashboardPage: React.FC = () => {
         <header className="sticky top-0 z-40 bg-[#0b101d]/95 backdrop-blur-xl border-b border-white/10 px-4 sm:px-6 py-3">
           <div className="flex items-center justify-between gap-3">
             <div className="min-w-0">
-              <h2 className="text-sm sm:text-base font-black text-white truncate">
-                {navItems.find((n) => n.id === activeTab)?.label}
-              </h2>
+              <div className="flex items-center gap-2 flex-wrap">
+                <h2 className="text-sm sm:text-base font-black text-white truncate">
+                  {navItems.find((n) => n.id === activeTab)?.label}
+                </h2>
+                {adminSession.admin.branch_id ? (
+                  <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-[10px] font-bold">
+                    {adminSession.admin.branch_name || `Cabang #${adminSession.admin.branch_id}`}
+                  </span>
+                ) : (
+                  <select
+                    value={selectedBranchFilter}
+                    onChange={(e) => setSelectedBranchFilter(e.target.value)}
+                    className="px-2 py-0.5 rounded-lg bg-white/[0.08] border border-white/15 text-[11px] font-bold text-amber-300 focus:outline-none"
+                    title="Filter Cabang"
+                  >
+                    <option value="all" className="bg-[#0e1424] text-white">Semua Cabang</option>
+                    {branches.map((b) => (
+                      <option key={b.id} value={String(b.id)} className="bg-[#0e1424] text-white">
+                        {b.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
               <p className="text-[11px] text-slate-400 truncate">
-                Admin aktif: <strong className="text-amber-300">{adminSession.admin.name}</strong> ({adminSession.admin.role}) • {window.location.hostname}
+                Admin: <strong className="text-amber-300">{adminSession.admin.name}</strong> ({adminSession.admin.role})
               </p>
             </div>
 
@@ -1690,9 +1769,9 @@ export const TransitDashboardPage: React.FC = () => {
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3 bg-[#0e1424] border border-white/10 rounded-2xl p-4">
                 <div>
-                  <h3 className="text-sm font-bold text-white">Daftar User Admin &amp; Staff Front Office Transit</h3>
+                  <h3 className="text-sm font-bold text-white">Daftar User Admin &amp; Penempatan Cabang</h3>
                   <p className="text-xs text-slate-400">
-                    Akun di bawah ini dapat login ke Transit Dashboard (subdomain &amp; /transit-admin).
+                    Tentukan cabang untuk tiap admin. Admin cabang hanya melihat kamar, reservasi, &amp; laporan cabangnya sendiri.
                   </p>
                 </div>
                 <button
@@ -1704,6 +1783,60 @@ export const TransitDashboardPage: React.FC = () => {
                   <span>Tambah User Admin</span>
                 </button>
               </div>
+
+              {/* Quick Branch Management Strip */}
+              {!adminSession.admin.branch_id && (
+                <div className="bg-[#0e1424] border border-white/10 rounded-2xl p-3.5 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-amber-300">Daftar Cabang Transit ({branches.length})</span>
+                    <form onSubmit={handleCreateBranch} className="flex flex-wrap items-center gap-1.5 w-full sm:w-auto">
+                      <input
+                        type="text"
+                        required
+                        value={newBranchName}
+                        onChange={(e) => setNewBranchName(e.target.value)}
+                        placeholder="Nama cabang baru..."
+                        className="flex-1 sm:w-44 px-2.5 py-1.5 rounded-xl bg-white/[0.06] border border-white/10 text-xs text-white focus:outline-none focus:border-amber-400"
+                      />
+                      <input
+                        type="text"
+                        value={newBranchCity}
+                        onChange={(e) => setNewBranchCity(e.target.value)}
+                        placeholder="Kota"
+                        className="w-28 px-2.5 py-1.5 rounded-xl bg-white/[0.06] border border-white/10 text-xs text-white focus:outline-none focus:border-amber-400"
+                      />
+                      <button
+                        type="submit"
+                        disabled={savingBranch}
+                        className="px-3 py-1.5 rounded-xl bg-emerald-500 text-slate-950 font-black text-xs cursor-pointer disabled:opacity-50"
+                      >
+                        + Cabang
+                      </button>
+                    </form>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {branches.map((b) => (
+                      <div
+                        key={b.id}
+                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-white/[0.05] border border-white/10 text-[11px]"
+                      >
+                        <span className="font-bold text-white">{b.name}</span>
+                        <span className="text-[10px] text-slate-400">
+                          ({b.rooms_count || 0} kamar • {b.admins_count || 0} admin)
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteBranch(b)}
+                          className="text-slate-500 hover:text-rose-400 cursor-pointer ml-0.5"
+                          title="Hapus Cabang"
+                        >
+                          <X size={12} />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
 
               <div className="grid grid-cols-2 lg:grid-cols-3 gap-2.5 sm:gap-4">
                 {adminUsers.map((u) => {
@@ -1749,6 +1882,17 @@ export const TransitDashboardPage: React.FC = () => {
                               }`}
                             >
                               {u.is_active ? 'Aktif' : 'Nonaktif'}
+                            </span>
+                          </div>
+                          <div className="mt-1.5">
+                            <span
+                              className={`inline-block px-2 py-0.5 rounded-lg border text-[9px] sm:text-[10px] font-bold truncate max-w-full ${
+                                u.branch_id
+                                  ? 'bg-amber-500/15 border-amber-500/30 text-amber-300'
+                                  : 'bg-purple-500/15 border-purple-500/30 text-purple-300'
+                              }`}
+                            >
+                              {u.branch_name || (u.branch_id ? `Cabang #${u.branch_id}` : 'Semua Cabang (Global)')}
                             </span>
                           </div>
                         </div>
@@ -2078,6 +2222,22 @@ export const TransitDashboardPage: React.FC = () => {
                       className="w-full px-3 py-2 rounded-xl bg-white/[0.06] border border-white/10 text-white"
                     />
                   </div>
+                  <div>
+                    <label className="font-bold text-slate-300 block mb-1">Cabang</label>
+                    <select
+                      value={roomForm.branch_id}
+                      disabled={Boolean(adminSession.admin.branch_id)}
+                      onChange={(e) => setRoomForm({ ...roomForm, branch_id: e.target.value })}
+                      className="w-full px-3 py-2 rounded-xl bg-white/[0.06] border border-white/10 text-white disabled:opacity-60"
+                    >
+                      <option value="" className="bg-[#0e1424]">Tanpa Cabang / Umum</option>
+                      {branches.map((b) => (
+                        <option key={b.id} value={String(b.id)} className="bg-[#0e1424]">
+                          {b.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -2314,17 +2474,35 @@ export const TransitDashboardPage: React.FC = () => {
                   />
                 </div>
 
-                <div>
-                  <label className="font-bold text-slate-300 block mb-1">Role</label>
-                  <select
-                    value={adminForm.role}
-                    onChange={(e) => setAdminForm({ ...adminForm, role: e.target.value as any })}
-                    className="w-full px-3 py-2 rounded-xl bg-white/[0.06] border border-white/10 text-white"
-                  >
-                    <option value="owner" className="bg-[#0e1424]">Owner</option>
-                    <option value="admin" className="bg-[#0e1424]">Admin</option>
-                    <option value="cashier" className="bg-[#0e1424]">Cashier / Front Office</option>
-                  </select>
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="font-bold text-slate-300 block mb-1">Role</label>
+                    <select
+                      value={adminForm.role}
+                      onChange={(e) => setAdminForm({ ...adminForm, role: e.target.value as any })}
+                      className="w-full px-3 py-2 rounded-xl bg-white/[0.06] border border-white/10 text-white"
+                    >
+                      <option value="owner" className="bg-[#0e1424]">Owner</option>
+                      <option value="admin" className="bg-[#0e1424]">Admin</option>
+                      <option value="cashier" className="bg-[#0e1424]">Cashier / Front Office</option>
+                    </select>
+                  </div>
+
+                  <div>
+                    <label className="font-bold text-slate-300 block mb-1">Penempatan Cabang</label>
+                    <select
+                      value={adminForm.branch_id}
+                      onChange={(e) => setAdminForm({ ...adminForm, branch_id: e.target.value })}
+                      className="w-full px-3 py-2 rounded-xl bg-white/[0.06] border border-white/10 text-white"
+                    >
+                      <option value="" className="bg-[#0e1424]">Semua Cabang (Global)</option>
+                      {branches.map((b) => (
+                        <option key={b.id} value={String(b.id)} className="bg-[#0e1424]">
+                          {b.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
 
                 <div>
