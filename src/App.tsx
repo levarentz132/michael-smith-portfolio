@@ -395,9 +395,35 @@ function App() {
   return (
     <>
       <Routes>
-        {/* Public Transit Booking & Online DOKU Payment Page */}
+        {/* Public Transit Booking & Online DOKU Payment Page (+ clean path-based DOKU callbacks) */}
         <Route
           path="/transit"
+          element={
+            <TransitPage
+              settings={settings}
+              session={userSession}
+              cartCount={cartCount}
+              onLogout={handleLogout}
+              onLoginClick={() => navigate('/akun')}
+              onSessionUpdate={(updated) => setUserSession(updated)}
+            />
+          }
+        />
+        <Route
+          path="/transit/payment-return/:reference"
+          element={
+            <TransitPage
+              settings={settings}
+              session={userSession}
+              cartCount={cartCount}
+              onLogout={handleLogout}
+              onLoginClick={() => navigate('/akun')}
+              onSessionUpdate={(updated) => setUserSession(updated)}
+            />
+          }
+        />
+        <Route
+          path="/transit/payment-cancel/:reference"
           element={
             <TransitPage
               settings={settings}

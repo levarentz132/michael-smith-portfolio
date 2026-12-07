@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useMemo } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useSearchParams, useParams, useLocation } from 'react-router-dom';
 import {
   Clock,
   MapPin,
@@ -94,6 +94,8 @@ export const TransitPage: React.FC<TransitPageProps> = ({
   onSessionUpdate,
 }) => {
   const navigate = useNavigate();
+  const location = useLocation();
+  const { reference: pathReference } = useParams<{ reference?: string }>();
   const [searchParams, setSearchParams] = useSearchParams();
 
   const [rooms, setRooms] = useState<TransitRoom[]>([]);
@@ -232,8 +234,14 @@ export const TransitPage: React.FC<TransitPageProps> = ({
     }
   };
 
-  // Detect return from DOKU Checkout (?payment_return=1&reference=TRS-...)
+  // Detect return from DOKU Checkout (both clean path /transit/payment-return/:ref and query params)
   useEffect(() => {
+    if (pathReference) {
+      const isCancelled = location.pathname.includes('/payment-cancel/');
+      checkPaymentStatus(pathReference, isCancelled);
+      navigate('/transit', { replace: true });
+      return;
+    }
     const isReturn = searchParams.get('payment_return') === '1';
     const ref = searchParams.get('reference');
     const cancelled = searchParams.get('cancelled') === '1';
@@ -241,7 +249,7 @@ export const TransitPage: React.FC<TransitPageProps> = ({
       checkPaymentStatus(ref, cancelled);
       setSearchParams({}, { replace: true });
     }
-  }, [searchParams, setSearchParams]);
+  }, [pathReference, location.pathname, searchParams, setSearchParams, navigate]);
 
   const handlePayViaDoku = async (reference: string) => {
     setRetryingDoku(true);

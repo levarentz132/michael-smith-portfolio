@@ -4060,13 +4060,23 @@ app.post('/api/transit/bookings/:reference/doku-checkout', async (req, res) => {
     const doku = getDokuConfig();
     const originHeader = req.headers.origin || '';
     const callbackBase = String(process.env.DOKU_CALLBACK_BASE_URL || originHeader || 'http://localhost:5173').replace(/\/$/, '');
-    const returnUrl = `${callbackBase}/transit?payment_return=1&reference=${encodeURIComponent(booking.reference)}`;
-    const cancelUrl = `${callbackBase}/transit?payment_return=1&cancelled=1&reference=${encodeURIComponent(booking.reference)}`;
+    const safeRef = String(booking.reference || '').replace(/[^a-zA-Z0-9_-]/g, '');
+    // DOKU Checkout v1 forbids '?' and '&' in request fields — use clean path-based callback URLs
+    const returnUrl = `${callbackBase}/transit/payment-return/${safeRef}`;
+    const cancelUrl = `${callbackBase}/transit/payment-cancel/${safeRef}`;
+
+    const sanitizeDokuText = (val, fallback, maxLen = 50) => {
+      const cleaned = String(val || '')
+        .replace(/[^a-zA-Z0-9 .\-/+,=_:'@%()]/g, ' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      return (cleaned || fallback).slice(0, maxLen);
+    };
 
     // Real DOKU Checkout v1 API (Sandbox or Production) when DOKU_CLIENT_ID & DOKU_SECRET_KEY are set
     if (doku.isConfigured) {
       const targetPath = '/checkout/v1/payment';
-      const requestId = `REQ-${booking.reference}-${Date.now()}`;
+      const requestId = `REQ-${safeRef}-${Date.now()}`;
       const timestamp = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
       const amountInt = Math.round(Number(booking.amount || 0));
       const cleanPhone = String(booking.guest_phone || '08123456789').replace(/[^0-9]/g, '') || '08123456789';
@@ -4074,7 +4084,7 @@ app.post('/api/transit/bookings/:reference/doku-checkout', async (req, res) => {
       const payload = {
         order: {
           amount: amountInt,
-          invoice_number: booking.reference,
+          invoice_number: safeRef,
           currency: 'IDR',
           callback_url: returnUrl,
           callback_url_cancel: cancelUrl,
@@ -4084,7 +4094,7 @@ app.post('/api/transit/bookings/:reference/doku-checkout', async (req, res) => {
           line_items: [
             {
               id: `TRANSIT-${booking.room_id || booking.id}`,
-              name: `${booking.room_name} (${booking.duration_hours} Jam)`.slice(0, 100),
+              name: sanitizeDokuText(`${booking.room_name} (${booking.duration_hours} Jam)`, 'Kamar Transit', 100),
               quantity: 1,
               price: amountInt,
             },
@@ -4095,8 +4105,8 @@ app.post('/api/transit/bookings/:reference/doku-checkout', async (req, res) => {
         },
         customer: {
           id: `GUEST-${booking.id}`,
-          name: String(booking.guest_name || 'Tamu Transit').slice(0, 50),
-          email: booking.guest_email || 'guest@highlanderstay.com',
+          name: sanitizeDokuText(booking.guest_name, 'Tamu Transit', 50),
+          email: sanitizeDokuText(booking.guest_email, 'guest@highlanderstay.com', 80),
           phone: cleanPhone,
           country: 'ID',
         },
