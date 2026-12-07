@@ -738,12 +738,12 @@ export const TransitDashboardPage: React.FC = () => {
     );
   }
 
-  const navItems: Array<{ id: DashboardTab; label: string; icon: React.ComponentType<any>; badge?: number }> = [
-    { id: 'front_office', label: 'Front Office', icon: LayoutGrid, badge: roomStatusCounts.occupied || undefined },
-    { id: 'reservations', label: 'Booking & Reservasi', icon: CalendarCheck, badge: stats?.pending_bookings || undefined },
-    { id: 'rooms', label: 'Room Management', icon: Building2, badge: rooms.length || undefined },
-    { id: 'reports', label: 'Reports', icon: BarChart3 },
-    { id: 'admins', label: 'Admin Users', icon: Users, badge: adminUsers.length || undefined },
+  const navItems: Array<{ id: DashboardTab; label: string; shortLabel: string; icon: React.ComponentType<any>; badge?: number }> = [
+    { id: 'front_office', label: 'Front Office', shortLabel: 'Front', icon: LayoutGrid, badge: roomStatusCounts.occupied || undefined },
+    { id: 'reservations', label: 'Booking & Reservasi', shortLabel: 'Booking', icon: CalendarCheck, badge: stats?.pending_bookings || undefined },
+    { id: 'rooms', label: 'Room Management', shortLabel: 'Rooms', icon: Building2, badge: rooms.length || undefined },
+    { id: 'reports', label: 'Reports', shortLabel: 'Reports', icon: BarChart3 },
+    { id: 'admins', label: 'Admin Users', shortLabel: 'Admins', icon: Users, badge: adminUsers.length || undefined },
   ];
 
   const selectedWalkInRoom = rooms.find((r) => r.id === Number(walkInForm.room_id));
@@ -888,32 +888,9 @@ export const TransitDashboardPage: React.FC = () => {
               </button>
             </div>
           </div>
-
-          {/* Mobile Tab Bar */}
-          <div className="lg:hidden flex items-center gap-1.5 overflow-x-auto no-scrollbar mt-3 pb-0.5">
-            {navItems.map((item) => {
-              const Icon = item.icon;
-              const active = activeTab === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => setActiveTab(item.id)}
-                  className={`px-3 py-1.5 rounded-xl text-[11px] font-bold whitespace-nowrap flex items-center gap-1.5 cursor-pointer ${
-                    active
-                      ? 'bg-amber-400 text-slate-950'
-                      : 'bg-white/[0.05] text-slate-300 border border-white/10'
-                  }`}
-                >
-                  <Icon size={13} />
-                  <span>{item.label}</span>
-                </button>
-              );
-            })}
-          </div>
         </header>
 
-        <main className="p-4 sm:p-6 space-y-6 max-w-7xl w-full mx-auto">
+        <main className="p-3 sm:p-6 pb-24 lg:pb-10 space-y-4 sm:space-y-6 max-w-7xl w-full mx-auto">
           {/* TOP KPI SUMMARY STRIP */}
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
             <div className="bg-[#0e1424] border border-white/10 rounded-2xl p-4">
@@ -980,15 +957,17 @@ export const TransitDashboardPage: React.FC = () => {
           {activeTab === 'front_office' && (
             <div className="space-y-4">
               {/* Status Legend Bar */}
-              <div className="flex flex-wrap items-center justify-between gap-3 bg-[#0e1424] border border-white/10 rounded-2xl p-3.5">
-                <div className="flex flex-wrap items-center gap-2 text-xs">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 bg-[#0e1424] border border-white/10 rounded-2xl p-3">
+                <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-1.5 sm:gap-2 text-xs">
                   {(Object.keys(ROOM_STATUS_META) as RoomHousekeepingStatus[]).map((st) => (
                     <span
                       key={st}
-                      className={`px-2.5 py-1 rounded-full border text-[11px] font-bold flex items-center gap-1.5 ${ROOM_STATUS_META[st].badgeCls}`}
+                      className={`px-2 py-1 rounded-xl border text-[10px] sm:text-[11px] font-bold flex items-center justify-between sm:justify-start gap-1.5 ${ROOM_STATUS_META[st].badgeCls}`}
                     >
-                      <span className={`w-2 h-2 rounded-full ${ROOM_STATUS_META[st].dotCls}`} />
-                      <span>{ROOM_STATUS_META[st].label}</span>
+                      <span className="flex items-center gap-1.5 truncate">
+                        <span className={`w-2 h-2 rounded-full shrink-0 ${ROOM_STATUS_META[st].dotCls}`} />
+                        <span className="truncate">{ROOM_STATUS_META[st].label.split(' ')[0]}</span>
+                      </span>
                       <strong>({roomStatusCounts[st]})</strong>
                     </span>
                   ))}
@@ -996,15 +975,15 @@ export const TransitDashboardPage: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => openWalkInModal()}
-                  className="px-3.5 py-1.5 rounded-xl bg-amber-400 text-slate-950 text-xs font-black flex items-center gap-1.5 cursor-pointer"
+                  className="w-full sm:w-auto justify-center px-3.5 py-2 sm:py-1.5 rounded-xl bg-amber-400 text-slate-950 text-xs font-black flex items-center gap-1.5 cursor-pointer"
                 >
                   <Plus size={14} />
                   <span>Check-In Cepat</span>
                 </button>
               </div>
 
-              {/* Live Room Rack Grid */}
-              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+              {/* Live Room Rack Grid (2-column mobile flex/grid for fast management) */}
+              <div className="grid grid-cols-2 xl:grid-cols-3 gap-2.5 sm:gap-4">
                 {rooms.map((room) => {
                   const activeGuest = activeBookingByRoomId.get(room.id);
                   const effectiveStatus: RoomHousekeepingStatus = activeGuest
@@ -1015,40 +994,41 @@ export const TransitDashboardPage: React.FC = () => {
                   return (
                     <div
                       key={room.id}
-                      className={`bg-[#0e1424] border rounded-3xl p-4 flex flex-col justify-between gap-4 transition-all ${meta.borderCls}`}
+                      className={`bg-[#0e1424] border rounded-2xl sm:rounded-3xl p-2.5 sm:p-4 flex flex-col justify-between gap-2.5 sm:gap-4 transition-all ${meta.borderCls}`}
                     >
                       <div>
-                        <div className="flex items-start justify-between gap-2 mb-2">
+                        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-1.5 mb-1.5">
                           <div className="min-w-0">
-                            <div className="flex items-center gap-2">
-                              <span className="font-mono text-xs font-black px-2 py-0.5 rounded-lg bg-white/10 text-amber-300">
+                            <div className="flex items-center justify-between sm:justify-start gap-1.5">
+                              <span className="font-mono text-[10px] sm:text-xs font-black px-1.5 sm:px-2 py-0.5 rounded-lg bg-white/10 text-amber-300">
                                 {room.room_code || `TR-${String(room.id).padStart(3, '0')}`}
                               </span>
-                              <span className="text-[11px] text-slate-400 truncate">{room.room_type}</span>
+                              <span className={`sm:hidden w-2.5 h-2.5 rounded-full shrink-0 ${meta.dotCls}`} title={meta.label} />
+                              <span className="hidden sm:inline text-[11px] text-slate-400 truncate">{room.room_type}</span>
                             </div>
-                            <h3 className="text-sm font-bold text-white mt-1.5 truncate">{room.name}</h3>
-                            <p className="text-[11px] text-slate-400">{room.location}</p>
+                            <h3 className="text-xs sm:text-sm font-bold text-white mt-1.5 line-clamp-2 sm:truncate leading-tight">{room.name}</h3>
+                            <p className="text-[10px] sm:text-[11px] text-slate-400 truncate mt-0.5">{room.location}</p>
                           </div>
-                          <span className={`px-2.5 py-1 rounded-full border text-[10px] font-black shrink-0 ${meta.badgeCls}`}>
+                          <span className={`hidden sm:inline-block px-2.5 py-1 rounded-full border text-[10px] font-black shrink-0 ${meta.badgeCls}`}>
                             {meta.label}
                           </span>
                         </div>
 
                         {/* Occupied Guest Box */}
                         {effectiveStatus === 'occupied' && activeGuest ? (
-                          <div className="mt-3 p-3 rounded-2xl bg-sky-500/10 border border-sky-500/30 space-y-1.5 text-xs">
-                            <div className="flex items-center justify-between">
-                              <span className="font-bold text-white">{activeGuest.guest_name}</span>
-                              <span className="font-mono text-[10px] text-sky-300">{activeGuest.reference}</span>
+                          <div className="mt-2 p-2 sm:p-3 rounded-xl sm:rounded-2xl bg-sky-500/10 border border-sky-500/30 space-y-1 text-[11px] sm:text-xs">
+                            <div className="flex items-center justify-between gap-1">
+                              <span className="font-bold text-white truncate">{activeGuest.guest_name}</span>
+                              <span className="hidden sm:inline font-mono text-[10px] text-sky-300">{activeGuest.reference}</span>
                             </div>
-                            <p className="text-[11px] text-slate-300">
-                              Paket <strong className="text-amber-300">{activeGuest.duration_hours} Jam</strong> • Out:{' '}
-                              <strong className="text-white">{activeGuest.check_out_at || '-'}</strong>
+                            <p className="text-[10px] sm:text-[11px] text-slate-300 truncate">
+                              <strong className="text-amber-300">{activeGuest.duration_hours}j</strong> • Out:{' '}
+                              <strong className="text-white">{activeGuest.check_out_at ? activeGuest.check_out_at.slice(11, 16) : '-'}</strong>
                             </p>
-                            <div className="flex items-center justify-between pt-1">
-                              <span className="font-bold text-amber-300">{formatRp(activeGuest.amount)}</span>
+                            <div className="flex items-center justify-between pt-0.5">
+                              <span className="font-bold text-amber-300 text-[10px] sm:text-xs">{formatRp(activeGuest.amount)}</span>
                               <span
-                                className={`text-[10px] font-black px-2 py-0.5 rounded-full ${
+                                className={`text-[9px] sm:text-[10px] font-black px-1.5 py-0.5 rounded-full ${
                                   activeGuest.payment_status === 'paid'
                                     ? 'bg-emerald-500/20 text-emerald-300'
                                     : 'bg-rose-500/20 text-rose-300'
@@ -1059,21 +1039,21 @@ export const TransitDashboardPage: React.FC = () => {
                             </div>
                           </div>
                         ) : (
-                          <div className="mt-3 grid grid-cols-4 gap-1.5 text-center text-[10px]">
-                            <div className="p-1.5 rounded-xl bg-white/[0.04]">
-                              <span className="text-slate-400 block">3h</span>
+                          <div className="mt-2 grid grid-cols-2 sm:grid-cols-4 gap-1 text-center text-[10px]">
+                            <div className="p-1 sm:p-1.5 rounded-lg sm:rounded-xl bg-white/[0.04]">
+                              <span className="text-slate-400 block text-[9px]">3h</span>
                               <strong className="text-amber-300">{Math.round(room.price_3h / 1000)}k</strong>
                             </div>
-                            <div className="p-1.5 rounded-xl bg-white/[0.04]">
-                              <span className="text-slate-400 block">6h</span>
+                            <div className="p-1 sm:p-1.5 rounded-lg sm:rounded-xl bg-white/[0.04]">
+                              <span className="text-slate-400 block text-[9px]">6h</span>
                               <strong className="text-amber-300">{Math.round(room.price_6h / 1000)}k</strong>
                             </div>
-                            <div className="p-1.5 rounded-xl bg-white/[0.04]">
-                              <span className="text-slate-400 block">12h</span>
+                            <div className="p-1 sm:p-1.5 rounded-lg sm:rounded-xl bg-white/[0.04]">
+                              <span className="text-slate-400 block text-[9px]">12h</span>
                               <strong className="text-amber-300">{Math.round(room.price_12h / 1000)}k</strong>
                             </div>
-                            <div className="p-1.5 rounded-xl bg-white/[0.04]">
-                              <span className="text-slate-400 block">24h</span>
+                            <div className="p-1 sm:p-1.5 rounded-lg sm:rounded-xl bg-white/[0.04]">
+                              <span className="text-slate-400 block text-[9px]">24h</span>
                               <strong className="text-amber-300">{Math.round(room.price_24h / 1000)}k</strong>
                             </div>
                           </div>
@@ -1191,8 +1171,8 @@ export const TransitDashboardPage: React.FC = () => {
           {activeTab === 'reservations' && (
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex-1 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5 bg-[#0e1424] border border-white/10 rounded-2xl p-3">
-                  <div className="relative flex items-center bg-white/[0.05] rounded-xl px-3 py-2">
+                <div className="flex-1 grid grid-cols-2 lg:grid-cols-4 gap-2 bg-[#0e1424] border border-white/10 rounded-2xl p-2.5 sm:p-3">
+                  <div className="col-span-2 lg:col-span-1 relative flex items-center bg-white/[0.05] rounded-xl px-3 py-2">
                     <Search size={14} className="text-slate-400 mr-2 shrink-0" />
                     <input
                       type="text"
@@ -1420,16 +1400,16 @@ export const TransitDashboardPage: React.FC = () => {
                 </button>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              <div className="grid grid-cols-2 lg:grid-cols-3 gap-2.5 sm:gap-4">
                 {rooms.map((room) => {
                   const st = room.room_status || (room.is_available ? 'available' : 'maintenance');
                   const meta = ROOM_STATUS_META[st];
                   return (
                     <div
                       key={room.id}
-                      className="bg-[#0e1424] border border-white/10 rounded-3xl overflow-hidden flex flex-col"
+                      className="bg-[#0e1424] border border-white/10 rounded-2xl sm:rounded-3xl overflow-hidden flex flex-col"
                     >
-                      <div className="relative h-44 bg-slate-900">
+                      <div className="relative h-28 sm:h-44 bg-slate-900">
                         <img
                           src={
                             room.image ||
@@ -1438,73 +1418,75 @@ export const TransitDashboardPage: React.FC = () => {
                           alt={room.name}
                           className="w-full h-full object-cover"
                         />
-                        <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5">
-                          <span className="px-2 py-0.5 rounded-lg bg-black/75 text-amber-300 font-mono text-[10px] font-black">
+                        <div className="absolute top-2 left-2 flex flex-wrap items-center gap-1">
+                          <span className="px-1.5 sm:px-2 py-0.5 rounded-lg bg-black/80 text-amber-300 font-mono text-[9px] sm:text-[10px] font-black">
                             {room.room_code || `TR-${String(room.id).padStart(3, '0')}`}
                           </span>
-                          <span className={`px-2 py-0.5 rounded-full border text-[10px] font-black backdrop-blur-md ${meta.badgeCls}`}>
-                            {meta.label}
+                          <span className={`px-1.5 sm:px-2 py-0.5 rounded-full border text-[9px] sm:text-[10px] font-black backdrop-blur-md ${meta.badgeCls}`}>
+                            {meta.label.split(' ')[0]}
                           </span>
                           {room.is_featured && (
-                            <span className="px-2 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[10px] font-black flex items-center gap-0.5">
-                              <Sparkles size={10} />
+                            <span className="px-1.5 py-0.5 rounded-full bg-amber-400 text-slate-950 text-[9px] font-black flex items-center gap-0.5">
+                              <Sparkles size={9} />
                             </span>
                           )}
                         </div>
                       </div>
 
-                      <div className="p-4 flex-1 flex flex-col">
-                        <h3 className="text-sm font-bold text-white">{room.name}</h3>
-                        <p className="text-[11px] text-slate-400 mb-3">
-                          {room.location} • {room.room_type} • {room.size_sqm} m²
+                      <div className="p-2.5 sm:p-4 flex-1 flex flex-col">
+                        <h3 className="text-xs sm:text-sm font-bold text-white line-clamp-2 sm:truncate leading-tight">{room.name}</h3>
+                        <p className="text-[10px] sm:text-[11px] text-slate-400 mb-2 sm:mb-3 truncate">
+                          {room.location} • {room.size_sqm} m²
                         </p>
 
-                        <div className="grid grid-cols-2 gap-1.5 text-[11px] mb-4">
-                          <div className="p-2 rounded-xl bg-white/[0.04] border border-white/5">
-                            <span className="text-slate-400 block text-[10px]">3 Jam</span>
-                            <strong className="text-amber-300">{formatRp(room.price_3h)}</strong>
+                        <div className="grid grid-cols-2 gap-1 sm:gap-1.5 text-[10px] sm:text-[11px] mb-3">
+                          <div className="p-1.5 sm:p-2 rounded-lg sm:rounded-xl bg-white/[0.04] border border-white/5">
+                            <span className="text-slate-400 block text-[9px] sm:text-[10px]">3 Jam</span>
+                            <strong className="text-amber-300">{Math.round(room.price_3h / 1000)}k</strong>
                           </div>
-                          <div className="p-2 rounded-xl bg-white/[0.04] border border-white/5">
-                            <span className="text-slate-400 block text-[10px]">6 Jam</span>
-                            <strong className="text-amber-300">{formatRp(room.price_6h)}</strong>
+                          <div className="p-1.5 sm:p-2 rounded-lg sm:rounded-xl bg-white/[0.04] border border-white/5">
+                            <span className="text-slate-400 block text-[9px] sm:text-[10px]">6 Jam</span>
+                            <strong className="text-amber-300">{Math.round(room.price_6h / 1000)}k</strong>
                           </div>
-                          <div className="p-2 rounded-xl bg-white/[0.04] border border-white/5">
-                            <span className="text-slate-400 block text-[10px]">12 Jam</span>
-                            <strong className="text-amber-300">{formatRp(room.price_12h)}</strong>
+                          <div className="p-1.5 sm:p-2 rounded-lg sm:rounded-xl bg-white/[0.04] border border-white/5">
+                            <span className="text-slate-400 block text-[9px] sm:text-[10px]">12 Jam</span>
+                            <strong className="text-amber-300">{Math.round(room.price_12h / 1000)}k</strong>
                           </div>
-                          <div className="p-2 rounded-xl bg-white/[0.04] border border-white/5">
-                            <span className="text-slate-400 block text-[10px]">24 Jam</span>
-                            <strong className="text-amber-300">{formatRp(room.price_24h)}</strong>
+                          <div className="p-1.5 sm:p-2 rounded-lg sm:rounded-xl bg-white/[0.04] border border-white/5">
+                            <span className="text-slate-400 block text-[9px] sm:text-[10px]">24 Jam</span>
+                            <strong className="text-amber-300">{Math.round(room.price_24h / 1000)}k</strong>
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-2 mt-auto pt-3 border-t border-white/10">
+                        <div className="flex flex-wrap sm:flex-nowrap items-center gap-1.5 sm:gap-2 mt-auto pt-2.5 border-t border-white/10">
                           <select
                             value={st}
                             onChange={(e) => handleChangeRoomStatus(room, e.target.value as RoomHousekeepingStatus)}
-                            className="flex-1 px-2.5 py-2 rounded-xl bg-white/[0.06] border border-white/10 text-[11px] font-bold text-white focus:outline-none"
+                            className="w-full sm:flex-1 px-2 py-1.5 sm:py-2 rounded-xl bg-white/[0.06] border border-white/10 text-[10px] sm:text-[11px] font-bold text-white focus:outline-none"
                           >
-                            <option value="available" className="bg-[#0e1424]">Ready / Clean</option>
+                            <option value="available" className="bg-[#0e1424]">Ready</option>
                             <option value="occupied" className="bg-[#0e1424]">Occupied</option>
-                            <option value="dirty" className="bg-[#0e1424]">Dirty (Housekeeping)</option>
+                            <option value="dirty" className="bg-[#0e1424]">Dirty</option>
                             <option value="maintenance" className="bg-[#0e1424]">Maintenance</option>
                           </select>
-                          <button
-                            type="button"
-                            onClick={() => openEditRoom(room)}
-                            className="p-2 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-300 cursor-pointer"
-                            title="Edit Kamar"
-                          >
-                            <Edit3 size={15} />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteRoom(room)}
-                            className="p-2 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 cursor-pointer"
-                            title="Hapus Kamar"
-                          >
-                            <Trash2 size={15} />
-                          </button>
+                          <div className="flex items-center gap-1.5 w-full sm:w-auto">
+                            <button
+                              type="button"
+                              onClick={() => openEditRoom(room)}
+                              className="flex-1 sm:flex-none p-1.5 sm:p-2 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-300 cursor-pointer flex items-center justify-center"
+                              title="Edit Kamar"
+                            >
+                              <Edit3 size={14} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteRoom(room)}
+                              className="flex-1 sm:flex-none p-1.5 sm:p-2 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 cursor-pointer flex items-center justify-center"
+                              title="Hapus Kamar"
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          </div>
                         </div>
                       </div>
                     </div>
@@ -1723,37 +1705,44 @@ export const TransitDashboardPage: React.FC = () => {
                 </button>
               </div>
 
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              <div className="grid grid-cols-2 lg:grid-cols-3 gap-2.5 sm:gap-4">
                 {adminUsers.map((u) => {
                   const isSelf = u.id === adminSession.admin.id;
                   return (
                     <div
                       key={u.id}
-                      className={`bg-[#0e1424] border rounded-2xl p-4 flex flex-col justify-between gap-4 ${
+                      className={`bg-[#0e1424] border rounded-2xl p-3 sm:p-4 flex flex-col justify-between gap-3 ${
                         isSelf ? 'border-amber-400/50' : 'border-white/10'
                       }`}
                     >
-                      <div className="flex items-start gap-3">
-                        <div className="w-10 h-10 rounded-2xl bg-amber-500/20 border border-amber-400/30 text-amber-300 font-black text-xs flex items-center justify-center shrink-0">
-                          {(u.name || u.username).slice(0, 2).toUpperCase()}
+                      <div className="flex flex-col sm:flex-row sm:items-start gap-2.5">
+                        <div className="flex items-center justify-between sm:block">
+                          <div className="w-9 h-9 sm:w-10 sm:h-10 rounded-xl sm:rounded-2xl bg-amber-500/20 border border-amber-400/30 text-amber-300 font-black text-xs flex items-center justify-center shrink-0">
+                            {(u.name || u.username).slice(0, 2).toUpperCase()}
+                          </div>
+                          {isSelf && (
+                            <span className="sm:hidden px-1.5 py-0.5 rounded bg-amber-400 text-slate-950 text-[9px] font-black uppercase">
+                              Anda
+                            </span>
+                          )}
                         </div>
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-1.5 flex-wrap">
-                            <h4 className="text-sm font-bold text-white truncate">{u.name}</h4>
+                            <h4 className="text-xs sm:text-sm font-bold text-white truncate">{u.name}</h4>
                             {isSelf && (
-                              <span className="px-1.5 py-0.5 rounded bg-amber-400 text-slate-950 text-[9px] font-black uppercase">
+                              <span className="hidden sm:inline px-1.5 py-0.5 rounded bg-amber-400 text-slate-950 text-[9px] font-black uppercase">
                                 Anda
                               </span>
                             )}
                           </div>
-                          <p className="text-xs text-slate-400 truncate">@{u.username}</p>
-                          {u.email && <p className="text-[11px] text-slate-500 truncate">{u.email}</p>}
-                          <div className="flex items-center gap-1.5 mt-2">
-                            <span className="px-2 py-0.5 rounded-full bg-sky-500/15 border border-sky-500/30 text-sky-300 text-[10px] font-bold uppercase">
+                          <p className="text-[11px] sm:text-xs text-slate-400 truncate">@{u.username}</p>
+                          {u.email && <p className="text-[10px] sm:text-[11px] text-slate-500 truncate">{u.email}</p>}
+                          <div className="flex flex-wrap items-center gap-1 mt-1.5">
+                            <span className="px-1.5 sm:px-2 py-0.5 rounded-full bg-sky-500/15 border border-sky-500/30 text-sky-300 text-[9px] sm:text-[10px] font-bold uppercase">
                               {u.role}
                             </span>
                             <span
-                              className={`px-2 py-0.5 rounded-full border text-[10px] font-bold ${
+                              className={`px-1.5 sm:px-2 py-0.5 rounded-full border text-[9px] sm:text-[10px] font-bold ${
                                 u.is_active
                                   ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
                                   : 'bg-rose-500/15 border-rose-500/30 text-rose-300'
@@ -1765,22 +1754,22 @@ export const TransitDashboardPage: React.FC = () => {
                         </div>
                       </div>
 
-                      <div className="pt-3 border-t border-white/10 flex items-center gap-2">
+                      <div className="pt-2.5 border-t border-white/10 flex flex-wrap items-center gap-1.5">
                         <button
                           type="button"
                           onClick={() => openEditAdmin(u)}
-                          className="flex-1 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-xs font-bold text-slate-200 cursor-pointer"
+                          className="w-full sm:flex-1 py-1.5 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] text-[11px] sm:text-xs font-bold text-slate-200 cursor-pointer"
                         >
-                          Edit / Reset Password
+                          Edit
                         </button>
                         {!isSelf && (
-                          <>
+                          <div className="flex items-center gap-1.5 w-full sm:w-auto">
                             <button
                               type="button"
                               onClick={() => handleToggleAdminActive(u)}
-                              className="px-2.5 py-1.5 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[11px] font-bold cursor-pointer"
+                              className="flex-1 sm:flex-none px-2 py-1.5 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-300 text-[10px] sm:text-[11px] font-bold cursor-pointer"
                             >
-                              {u.is_active ? 'Suspend' : 'Aktifkan'}
+                              {u.is_active ? 'Suspend' : 'Aktif'}
                             </button>
                             <button
                               type="button"
@@ -1788,9 +1777,9 @@ export const TransitDashboardPage: React.FC = () => {
                               className="p-1.5 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 cursor-pointer"
                               title="Hapus User"
                             >
-                              <Trash2 size={14} />
+                              <Trash2 size={13} />
                             </button>
-                          </>
+                          </div>
                         )}
                       </div>
                     </div>
@@ -1801,6 +1790,46 @@ export const TransitDashboardPage: React.FC = () => {
           )}
         </main>
       </div>
+
+      {/* MOBILE BOTTOM NAVIGATION BAR (Easy Thumb Navigation) */}
+      <nav
+        aria-label="Transit Admin Mobile Navigation"
+        className="lg:hidden fixed bottom-0 left-0 right-0 z-50 bg-[#090d16]/95 backdrop-blur-xl border-t border-white/10 px-2 pt-1.5 pb-[calc(env(safe-area-inset-bottom,0px)+0.4rem)] shadow-[0_-8px_30px_rgba(0,0,0,0.85)]"
+      >
+        <div className="grid grid-cols-5 gap-1 max-w-lg mx-auto">
+          {navItems.map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setActiveTab(item.id);
+                  window.scrollTo({ top: 0, behavior: 'smooth' });
+                }}
+                className={`relative flex flex-col items-center justify-center py-1.5 px-1 rounded-xl transition-all cursor-pointer active:scale-95 ${
+                  active
+                    ? 'bg-amber-400/15 text-amber-300'
+                    : 'text-slate-400 hover:text-slate-200'
+                }`}
+              >
+                <div className="relative">
+                  <Icon size={18} className={active ? 'text-amber-400' : ''} />
+                  {item.badge !== undefined && (
+                    <span className="absolute -top-1.5 -right-2.5 min-w-[15px] h-[15px] px-1 rounded-full bg-amber-400 text-slate-950 text-[9px] font-black flex items-center justify-center">
+                      {item.badge}
+                    </span>
+                  )}
+                </div>
+                <span className={`text-[10px] mt-1 font-bold truncate max-w-full ${active ? 'text-amber-300' : 'text-slate-400'}`}>
+                  {item.shortLabel}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
 
       {/* ==================== MODAL: WALK-IN / NEW RESERVATION ==================== */}
       <AnimatePresence>
