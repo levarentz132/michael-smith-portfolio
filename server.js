@@ -3207,7 +3207,37 @@ function verifyTransitAdminToken(token) {
   }
 }
 
-function requireTransitAdmin(req, res, next) {
+async function hydrateTransitAdmin(decoded) {
+  if (!decoded || !decoded.id) return decoded;
+  try {
+    const [rows] = await pool.query(
+      `SELECT a.id, a.username, a.name, a.email, a.role, a.branch_id, a.is_active, b.name AS branch_name
+       FROM admins a
+       LEFT JOIN transit_branches b ON b.id = a.branch_id
+       WHERE a.id = ?
+       LIMIT 1`,
+      [decoded.id]
+    );
+    if (rows.length > 0) {
+      const live = rows[0];
+      return {
+        ...decoded,
+        username: live.username || decoded.username,
+        name: live.name || decoded.name,
+        email: live.email || decoded.email,
+        role: live.role || decoded.role,
+        branch_id: live.branch_id ? Number(live.branch_id) : null,
+        branch_name: live.branch_name || null,
+        is_active: live.is_active !== 0,
+      };
+    }
+  } catch {
+    // fallback to decoded token if DB lookup fails
+  }
+  return decoded;
+}
+
+async function requireTransitAdmin(req, res, next) {
   const authHeader = req.headers.authorization || '';
   const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
   const headerToken = req.headers['x-transit-admin-token'] || bearerToken;
@@ -3215,7 +3245,11 @@ function requireTransitAdmin(req, res, next) {
   if (!decoded) {
     return res.status(401).json({ error: 'Sesi admin tidak valid atau sudah kedaluwarsa. Silakan login kembali.' });
   }
-  req.transitAdmin = decoded;
+  const hydrated = await hydrateTransitAdmin(decoded);
+  if (hydrated && hydrated.is_active === false) {
+    return res.status(403).json({ error: 'Akun admin ini sedang dinonaktifkan.' });
+  }
+  req.transitAdmin = hydrated;
   next();
 }
 
@@ -3457,6 +3491,11 @@ function isDbConnRefused(err) {
   return err?.code === 'ECONNREFUSED' || err?.errno === -4078;
 }
 
+// GET Current Transit Admin Profile (live role & branch_id from DB)
+app.get('/api/transit/admin/me', requireTransitAdmin, (req, res) => {
+  res.json({ admin: req.transitAdmin });
+});
+
 // GET Public Transit Rooms (or branch-scoped rooms for dashboard if includeAll=1)
 app.get('/api/transit/rooms', async (req, res) => {
   try {
@@ -3465,7 +3504,7 @@ app.get('/api/transit/rooms', async (req, res) => {
     const bearerToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
     const headerToken = req.headers['x-transit-admin-token'] || bearerToken;
     const decodedAdmin = verifyTransitAdminToken(headerToken);
-    if (decodedAdmin) req.transitAdmin = decodedAdmin;
+    if (decodedAdmin) req.transitAdmin = await hydrateTransitAdmin(decodedAdmin);
 
     const branchId = resolveEffectiveBranchId(req);
     const conditions = [];
@@ -3491,7 +3530,11 @@ app.get('/api/transit/rooms', async (req, res) => {
     res.json(rows.map(formatTransitRoomRow));
   } catch (err) {
     if (isDbConnRefused(err)) {
-      return res.json(localTransitMemory.rooms);
+      const branchId = resolveEffectiveBranchId(req);
+      const fallback = branchId
+        ? localTransitMemory.rooms.filter((r) => Number(r.branch_id) === Number(branchId))
+        : localTransitMemory.rooms;
+      return res.json(fallback);
     }
     console.error('Error in GET /api/transit/rooms:', err);
     res.status(500).json({ error: 'Gagal memuat daftar kamar transit.' });
@@ -4472,18 +4515,93 @@ app.get('/api/transit/bookings', requireTransitAdmin, async (req, res) => {
   }
 });
 
-// PATCH Update Transit Booking Status / Payment Status / Extend (Admin Front Office)
+// PATCH Update Transit Booking Status / Payment Status / Early Check-In / Extend (Admin Front Office)
 app.patch('/api/transit/bookings/:id', requireTransitAdmin, async (req, res) => {
   try {
     const bookingId = Number(req.params.id);
-    const { status, payment_status, payment_method, notes, guest_id_number, extend_hours } = req.body;
+    const {
+      status, payment_status, payment_method, notes, guest_id_number, extend_hours,
+      check_in_date, check_in_time, adjust_to_checkin_time
+    } = req.body;
     const [existing] = await pool.query('SELECT * FROM transit_bookings WHERE id = ?', [bookingId]);
     if (existing.length === 0) return res.status(404).json({ error: 'Pesanan transit tidak ditemukan.' });
     const prev = existing[0];
 
+    // Enforce strict branch scoping for branch-assigned admins/cashiers
+    const adminBranchId = req.transitAdmin?.branch_id ? Number(req.transitAdmin.branch_id) : null;
+    if (adminBranchId) {
+      let bookingBranchId = prev.branch_id ? Number(prev.branch_id) : null;
+      if (!bookingBranchId && prev.room_id) {
+        const [rRows] = await pool.query('SELECT branch_id FROM transit_rooms WHERE id = ? LIMIT 1', [prev.room_id]);
+        if (rRows.length > 0 && rRows[0].branch_id) bookingBranchId = Number(rRows[0].branch_id);
+      }
+      if (bookingBranchId && bookingBranchId !== adminBranchId) {
+        return res.status(403).json({ error: 'Akses ditolak. Anda hanya dapat mengelola pesanan di cabang Anda.' });
+      }
+    }
+
+    const pad = (n) => String(n).padStart(2, '0');
+    const formatDateOnly = (dt) => `${dt.getFullYear()}-${pad(dt.getMonth() + 1)}-${pad(dt.getDate())}`;
+    const formatTimeOnly = (dt) => `${pad(dt.getHours())}:${pad(dt.getMinutes())}`;
+    const formatDateTimeShort = (dt) => `${formatDateOnly(dt)} ${formatTimeOnly(dt)}`;
+    const formatDateTimeSql = (dt) => `${formatDateTimeShort(dt)}:${pad(dt.getSeconds())}`;
+
     let nextDuration = Number(prev.duration_hours);
     let nextAmount = Number(prev.amount);
+    let nextCheckInDate = prev.check_in_date;
+    let nextCheckInTime = prev.check_in_time;
     let nextCheckOutAt = prev.check_out_at;
+    let nextNotes = notes !== undefined ? notes : prev.notes;
+    let customActualCheckIn = null;
+
+    const nextStatus = status !== undefined ? status : prev.status;
+    const isCashier = String(req.transitAdmin?.role || '').toLowerCase() === 'cashier';
+    if (isCashier && prev.payment_status === 'paid' && payment_status === 'unpaid') {
+      return res.status(403).json({ error: 'FO / Cashier tidak diizinkan mengubah status Lunas kembali menjadi Unpaid.' });
+    }
+    const setCheckInNow = nextStatus === 'checked_in' && prev.status !== 'checked_in';
+    const setCheckOutNow = nextStatus === 'checked_out' && prev.status !== 'checked_out';
+
+    // Early Check-In / Custom Check-In Time Adjustment:
+    // If guest already paid for a certain duration and checks in early (or FO specifies custom check-in time),
+    // shift check_in_date, check_in_time, actual_check_in, and recalculate check_out_at = checkIn + duration_hours.
+    const hasCustomTimeInput = Boolean((check_in_date && String(check_in_date).trim()) || (check_in_time && String(check_in_time).trim()));
+    let shouldAdjustCheckIn = Boolean(adjust_to_checkin_time || hasCustomTimeInput);
+
+    if (setCheckInNow && !shouldAdjustCheckIn) {
+      // Auto-detect early check-in when checking in before scheduled time
+      try {
+        const scheduledDt = new Date(`${prev.check_in_date}T${prev.check_in_time}:00`);
+        const nowDt = new Date();
+        if (!isNaN(scheduledDt.getTime()) && nowDt.getTime() < scheduledDt.getTime()) {
+          shouldAdjustCheckIn = true;
+        }
+      } catch {}
+    }
+
+    if (shouldAdjustCheckIn) {
+      const nowDt = new Date();
+      const targetDate = (check_in_date && String(check_in_date).trim()) || formatDateOnly(nowDt);
+      const targetTime = (check_in_time && String(check_in_time).trim()) || formatTimeOnly(nowDt);
+      const effectiveStart = new Date(`${targetDate}T${targetTime}:00`);
+      if (!isNaN(effectiveStart.getTime())) {
+        nextCheckInDate = formatDateOnly(effectiveStart);
+        nextCheckInTime = formatTimeOnly(effectiveStart);
+        const newEnd = new Date(effectiveStart.getTime() + nextDuration * 60 * 60 * 1000);
+        nextCheckOutAt = formatDateTimeShort(newEnd);
+        customActualCheckIn = formatDateTimeSql(effectiveStart);
+
+        const prevSchedule = `${prev.check_in_date || ''} ${prev.check_in_time || ''}`.trim();
+        const nextSchedule = `${nextCheckInDate} ${nextCheckInTime}`.trim();
+        if (prevSchedule !== nextSchedule) {
+          const auditTag = `[Check-In Disesuaikan: ${prevSchedule} -> ${nextSchedule}, Check-Out ${nextCheckOutAt}]`;
+          const baseNote = nextNotes ? String(nextNotes).trim() : '';
+          if (!baseNote.includes(auditTag)) {
+            nextNotes = baseNote ? `${baseNote}\n${auditTag}` : auditTag;
+          }
+        }
+      }
+    }
 
     // Optional Front Desk Stay Extension (+3h / +6h / +12h / +24h)
     if (extend_hours && Number(extend_hours) > 0) {
@@ -4503,43 +4621,42 @@ app.patch('/api/transit/bookings/:id', requireTransitAdmin, async (req, res) => 
         }
       }
       try {
-        const baseStr = prev.check_out_at
-          ? String(prev.check_out_at).replace(' ', 'T')
-          : `${prev.check_in_date}T${prev.check_in_time}:00`;
+        const baseStr = nextCheckOutAt
+          ? String(nextCheckOutAt).replace(' ', 'T')
+          : `${nextCheckInDate}T${nextCheckInTime}:00`;
         const baseDt = new Date(baseStr);
         if (!isNaN(baseDt.getTime())) {
           const newEnd = new Date(baseDt.getTime() + addHrs * 60 * 60 * 1000);
-          const pad = (n) => String(n).padStart(2, '0');
-          nextCheckOutAt = `${newEnd.getFullYear()}-${pad(newEnd.getMonth() + 1)}-${pad(newEnd.getDate())} ${pad(newEnd.getHours())}:${pad(newEnd.getMinutes())}`;
+          nextCheckOutAt = formatDateTimeShort(newEnd);
         }
       } catch {}
     }
 
-    const nextStatus = status !== undefined ? status : prev.status;
-    const isCashier = String(req.transitAdmin?.role || '').toLowerCase() === 'cashier';
-    if (isCashier && prev.payment_status === 'paid' && payment_status === 'unpaid') {
-      return res.status(403).json({ error: 'FO / Cashier tidak diizinkan mengubah status Lunas kembali menjadi Unpaid.' });
-    }
-    const setCheckInNow = nextStatus === 'checked_in' && prev.status !== 'checked_in';
-    const setCheckOutNow = nextStatus === 'checked_out' && prev.status !== 'checked_out';
-
     await pool.query(
       `UPDATE transit_bookings
        SET status = ?, payment_status = ?, payment_method = ?, notes = ?, guest_id_number = ?,
-           duration_hours = ?, amount = ?, check_out_at = ?, handled_by = ?,
-           actual_check_in = CASE WHEN ? THEN NOW() ELSE actual_check_in END,
+           duration_hours = ?, amount = ?, check_in_date = ?, check_in_time = ?, check_out_at = ?, handled_by = ?,
+           actual_check_in = CASE
+             WHEN ? IS NOT NULL THEN ?
+             WHEN ? THEN NOW()
+             ELSE actual_check_in
+           END,
            actual_check_out = CASE WHEN ? THEN NOW() ELSE actual_check_out END
        WHERE id = ?`,
       [
         nextStatus,
         payment_status !== undefined ? payment_status : prev.payment_status,
         payment_method !== undefined ? payment_method : prev.payment_method,
-        notes !== undefined ? notes : prev.notes,
+        nextNotes,
         guest_id_number !== undefined ? guest_id_number : prev.guest_id_number,
         nextDuration,
         nextAmount,
+        nextCheckInDate,
+        nextCheckInTime,
         nextCheckOutAt,
         req.transitAdmin?.name || req.transitAdmin?.username || prev.handled_by,
+        customActualCheckIn,
+        customActualCheckIn,
         setCheckInNow ? 1 : 0,
         setCheckOutNow ? 1 : 0,
         bookingId
@@ -4573,6 +4690,12 @@ app.patch('/api/transit/rooms/:id/status', requireTransitAdmin, async (req, res)
     const allowed = ['available', 'occupied', 'dirty', 'maintenance'];
     if (room_status && !allowed.includes(room_status)) {
       return res.status(400).json({ error: 'Status kamar tidak valid.' });
+    }
+    const [existingRoom] = await pool.query('SELECT * FROM transit_rooms WHERE id = ? LIMIT 1', [roomId]);
+    if (existingRoom.length === 0) return res.status(404).json({ error: 'Kamar tidak ditemukan.' });
+    const adminBranchId = req.transitAdmin?.branch_id ? Number(req.transitAdmin.branch_id) : null;
+    if (adminBranchId && Number(existingRoom[0].branch_id) !== adminBranchId) {
+      return res.status(403).json({ error: 'Akses ditolak. Anda hanya dapat mengubah status kamar di cabang Anda.' });
     }
     const nextAvailable =
       is_available !== undefined
@@ -4611,6 +4734,10 @@ app.post('/api/transit/admin/walkin', requireTransitAdmin, async (req, res) => {
     const [roomRows] = await pool.query('SELECT * FROM transit_rooms WHERE id = ? LIMIT 1', [Number(room_id)]);
     if (roomRows.length === 0) return res.status(404).json({ error: 'Kamar transit tidak ditemukan.' });
     const room = formatTransitRoomRow(roomRows[0]);
+    const adminBranchId = req.transitAdmin?.branch_id ? Number(req.transitAdmin.branch_id) : null;
+    if (adminBranchId && Number(room.branch_id) !== adminBranchId) {
+      return res.status(403).json({ error: 'Akses ditolak. Anda hanya dapat membuat reservasi untuk kamar di cabang Anda.' });
+    }
 
     const now = new Date();
     const pad = (n) => String(n).padStart(2, '0');
@@ -4689,15 +4816,20 @@ app.post('/api/transit/admin/walkin', requireTransitAdmin, async (req, res) => {
   }
 });
 
-// GET Transit Branches (Admin)
+// GET Transit Branches (Admin — strictly scoped to assigned branch if configured)
 app.get('/api/transit/admin/branches', requireTransitAdmin, async (req, res) => {
   try {
+    const adminBranchId = req.transitAdmin?.branch_id ? Number(req.transitAdmin.branch_id) : null;
+    const whereClause = adminBranchId ? 'WHERE b.id = ?' : '';
+    const params = adminBranchId ? [adminBranchId] : [];
     const [rows] = await pool.query(
       `SELECT b.*,
         (SELECT COUNT(*) FROM transit_rooms r WHERE r.branch_id = b.id) AS rooms_count,
         (SELECT COUNT(*) FROM admins a WHERE a.branch_id = b.id) AS admins_count
        FROM transit_branches b
-       ORDER BY b.id ASC`
+       ${whereClause}
+       ORDER BY b.id ASC`,
+      params
     );
     res.json(rows.map((r) => ({ ...r, is_active: Boolean(r.is_active) })));
   } catch (err) {

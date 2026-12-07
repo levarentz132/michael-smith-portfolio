@@ -40,6 +40,7 @@ import {
   saveTransitAdminSession,
   clearTransitAdminSession,
   loginTransitAdmin,
+  fetchTransitAdminMe,
   fetchTransitRooms,
   createTransitRoom,
   updateTransitRoom,
@@ -269,6 +270,10 @@ export const TransitDashboardPage: React.FC = () => {
 
   const [receiptBooking, setReceiptBooking] = useState<TransitBooking | null>(null);
   const [historyRoom, setHistoryRoom] = useState<TransitRoom | null>(null);
+  const [checkInModalBooking, setCheckInModalBooking] = useState<TransitBooking | null>(null);
+  const [checkInDateInput, setCheckInDateInput] = useState<string>('');
+  const [checkInTimeInput, setCheckInTimeInput] = useState<string>('');
+  const [savingCheckIn, setSavingCheckIn] = useState<boolean>(false);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -292,7 +297,45 @@ export const TransitDashboardPage: React.FC = () => {
     if (!adminSession?.token) return;
     setLoadingData(true);
     try {
-      const branchParam = effectiveBranchFilter !== 'all' ? effectiveBranchFilter : undefined;
+      // Sync live admin role & branch assignment from DB so branch restrictions take effect immediately
+      let activeBranchId = adminSession.admin.branch_id ? Number(adminSession.admin.branch_id) : null;
+      try {
+        const meRes = await fetchTransitAdminMe(adminSession.token);
+        if (meRes?.admin) {
+          const liveBranchId = meRes.admin.branch_id ? Number(meRes.admin.branch_id) : null;
+          const liveBranchName = meRes.admin.branch_name || null;
+          const liveRole = meRes.admin.role || adminSession.admin.role;
+          activeBranchId = liveBranchId;
+          if (
+            liveBranchId !== (adminSession.admin.branch_id ? Number(adminSession.admin.branch_id) : null) ||
+            liveBranchName !== (adminSession.admin.branch_name || null) ||
+            liveRole !== adminSession.admin.role
+          ) {
+            const updatedSession: TransitAdminSession = {
+              ...adminSession,
+              admin: {
+                ...adminSession.admin,
+                role: liveRole,
+                branch_id: liveBranchId,
+                branch_name: liveBranchName,
+              },
+            };
+            saveTransitAdminSession(updatedSession);
+            setAdminSession(updatedSession);
+          }
+        }
+      } catch (meErr: any) {
+        if (String(meErr?.message || '').toLowerCase().includes('sesi admin')) {
+          handleLogout();
+          return;
+        }
+      }
+
+      const branchParam = activeBranchId
+        ? String(activeBranchId)
+        : effectiveBranchFilter !== 'all'
+          ? effectiveBranchFilter
+          : undefined;
       const results = await Promise.allSettled([
         fetchTransitAdminStats(adminSession.token, branchParam),
         fetchTransitRooms(true, adminSession.token, branchParam),
@@ -326,11 +369,25 @@ export const TransitDashboardPage: React.FC = () => {
       }
 
       if (results[0].status === 'fulfilled') setStats(results[0].value);
-      if (results[1].status === 'fulfilled') setRooms(results[1].value);
+      if (results[1].status === 'fulfilled') {
+        const fetchedRooms = results[1].value;
+        setRooms(
+          activeBranchId
+            ? fetchedRooms.filter((r) => Number(r.branch_id) === activeBranchId)
+            : fetchedRooms
+        );
+      }
       if (results[2].status === 'fulfilled') setBookings(results[2].value);
       if (results[3].status === 'fulfilled') setAdminUsers(results[3].value);
       if (results[4].status === 'fulfilled' && results[4].value) setReportData(results[4].value);
-      if (results[5].status === 'fulfilled') setBranches(results[5].value);
+      if (results[5].status === 'fulfilled') {
+        const fetchedBranches = results[5].value;
+        setBranches(
+          activeBranchId
+            ? fetchedBranches.filter((b) => Number(b.id) === activeBranchId)
+            : fetchedBranches
+        );
+      }
       if (results[6].status === 'fulfilled') setPricingRules(results[6].value);
 
       const firstErr = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
@@ -646,9 +703,77 @@ export const TransitDashboardPage: React.FC = () => {
   };
 
   // --- Booking Workflow Actions ---
+  const openCheckInModal = (booking: TransitBooking) => {
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const nowDate = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+    const nowTime = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
+
+    // If booking is already checked_in, default to its current check-in time;
+    // otherwise if guest is checking in early (now < scheduled), default to actual current time
+    let defaultDate = booking.check_in_date || nowDate;
+    let defaultTime = booking.check_in_time || nowTime;
+    if (booking.status !== 'checked_in') {
+      const scheduled = new Date(`${booking.check_in_date}T${booking.check_in_time}:00`);
+      if (!isNaN(scheduled.getTime()) && now.getTime() < scheduled.getTime()) {
+        defaultDate = nowDate;
+        defaultTime = nowTime;
+      }
+    }
+
+    setCheckInDateInput(defaultDate);
+    setCheckInTimeInput(defaultTime);
+    setCheckInModalBooking(booking);
+  };
+
+  const computeProjectedCheckOut = (dateStr: string, timeStr: string, durationHours: number): string => {
+    if (!dateStr || !timeStr) return '-';
+    const dt = new Date(`${dateStr}T${timeStr}:00`);
+    if (isNaN(dt.getTime())) return '-';
+    const end = new Date(dt.getTime() + Number(durationHours || 3) * 60 * 60 * 1000);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${end.getFullYear()}-${pad(end.getMonth() + 1)}-${pad(end.getDate())} ${pad(end.getHours())}:${pad(end.getMinutes())}`;
+  };
+
+  const handleConfirmCheckIn = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adminSession?.token || !checkInModalBooking) return;
+    setSavingCheckIn(true);
+    try {
+      const isAlreadyCheckedIn = checkInModalBooking.status === 'checked_in';
+      await updateTransitBooking(adminSession.token, checkInModalBooking.id, {
+        status: 'checked_in',
+        check_in_date: checkInDateInput,
+        check_in_time: checkInTimeInput,
+        adjust_to_checkin_time: true,
+      });
+      const projectedOut = computeProjectedCheckOut(
+        checkInDateInput,
+        checkInTimeInput,
+        checkInModalBooking.duration_hours
+      );
+      showToast(
+        isAlreadyCheckedIn
+          ? `Jam Check-In ${checkInModalBooking.guest_name} diubah ke ${checkInTimeInput} (Check-Out ${projectedOut}).`
+          : `${checkInModalBooking.guest_name} berhasil Check-In (${checkInTimeInput} → Check-Out ${projectedOut}).`
+      );
+      setCheckInModalBooking(null);
+      await loadAllData();
+    } catch (err: any) {
+      showToast(err.message || 'Gagal memproses Check-In.');
+    } finally {
+      setSavingCheckIn(false);
+    }
+  };
+
   const handleBookingUpdate = async (
     booking: TransitBooking,
-    updates: Partial<Pick<TransitBooking, 'status' | 'payment_status'>> & { extend_hours?: number }
+    updates: Partial<Pick<TransitBooking, 'status' | 'payment_status'>> & {
+      extend_hours?: number;
+      check_in_date?: string;
+      check_in_time?: string;
+      adjust_to_checkin_time?: boolean;
+    }
   ) => {
     if (!adminSession?.token) return;
     try {
@@ -1741,7 +1866,7 @@ export const TransitDashboardPage: React.FC = () => {
                           {(b.status === 'pending' || b.status === 'confirmed') && (
                             <button
                               type="button"
-                              onClick={() => handleBookingUpdate(b, { status: 'checked_in' })}
+                              onClick={() => openCheckInModal(b)}
                               className="px-2.5 py-1.5 rounded-xl bg-emerald-500 text-slate-950 text-[11px] font-black cursor-pointer"
                             >
                               Check-In
@@ -1749,6 +1874,15 @@ export const TransitDashboardPage: React.FC = () => {
                           )}
                           {b.status === 'checked_in' && (
                             <>
+                              <button
+                                type="button"
+                                onClick={() => openCheckInModal(b)}
+                                className="px-2.5 py-1.5 rounded-xl bg-white/10 border border-white/15 text-slate-200 hover:text-white text-[11px] font-bold flex items-center gap-1 cursor-pointer"
+                                title="Sesuaikan Jam Check-In / Early Check-In"
+                              >
+                                <Clock size={12} />
+                                <span>Ubah Jam</span>
+                              </button>
                               <button
                                 type="button"
                                 onClick={() => handleBookingUpdate(b, { extend_hours: 3 })}
@@ -3550,6 +3684,140 @@ export const TransitDashboardPage: React.FC = () => {
             </motion.div>
           </div>
         )}
+      </AnimatePresence>
+
+      {/* EARLY / CUSTOM CHECK-IN TIME MODAL */}
+      <AnimatePresence>
+        {checkInModalBooking && (() => {
+          const b = checkInModalBooking;
+          const now = new Date();
+          const pad = (n: number) => String(n).padStart(2, '0');
+          const nowDate = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+          const nowTime = `${pad(now.getHours())}:${pad(now.getMinutes())}`;
+          const scheduledDt = new Date(`${b.check_in_date}T${b.check_in_time}:00`);
+          const isEarly = b.status !== 'checked_in' && !isNaN(scheduledDt.getTime()) && now.getTime() < scheduledDt.getTime();
+          const projectedCheckOut = computeProjectedCheckOut(checkInDateInput, checkInTimeInput, b.duration_hours);
+
+          return (
+            <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+              <motion.div
+                initial={{ opacity: 0, scale: 0.96, y: 12 }}
+                animate={{ opacity: 1, scale: 1, y: 0 }}
+                exit={{ opacity: 0, scale: 0.96, y: 12 }}
+                className="w-full max-w-md rounded-3xl bg-[#0e1424] border border-white/15 p-5 shadow-2xl"
+              >
+                <div className="flex items-start justify-between gap-3 mb-4">
+                  <div>
+                    <h3 className="text-base font-black text-white flex items-center gap-2">
+                      <Clock size={18} className="text-emerald-400" />
+                      <span>{b.status === 'checked_in' ? 'Sesuaikan Jam Check-In' : 'Konfirmasi Check-In'}</span>
+                    </h3>
+                    <p className="text-xs text-slate-400 mt-0.5">
+                      {b.guest_name} • {b.room_name} ({b.duration_hours} Jam)
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setCheckInModalBooking(null)}
+                    className="p-1.5 rounded-xl bg-white/5 hover:bg-white/10 text-slate-400 hover:text-white cursor-pointer"
+                  >
+                    <X size={16} />
+                  </button>
+                </div>
+
+                {isEarly && (
+                  <div className="mb-4 p-3 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs leading-relaxed">
+                    <strong className="text-amber-300 block mb-0.5">Early Check-In Terdeteksi</strong>
+                    Tamu tiba lebih awal dari jadwal ({b.check_in_date} {b.check_in_time}). Jam Check-In &amp; Check-Out otomatis disesuaikan agar durasi tetap <strong>{b.duration_hours} jam</strong> sesuai pembayaran.
+                  </div>
+                )}
+
+                <form onSubmit={handleConfirmCheckIn} className="space-y-4">
+                  <div className="p-3 rounded-2xl bg-white/[0.04] border border-white/10 text-xs space-y-1">
+                    <div className="flex justify-between">
+                      <span className="text-slate-400">Status Pembayaran</span>
+                      <span className={`font-black uppercase ${b.payment_status === 'paid' ? 'text-emerald-400' : 'text-amber-300'}`}>
+                        {b.payment_status === 'paid' ? 'Lunas (Paid)' : b.payment_status}
+                      </span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span className="text-slate-400">Jadwal Awal</span>
+                      <span className="text-slate-200 font-semibold">{b.check_in_date} {b.check_in_time} → {b.check_out_at || '-'}</span>
+                    </div>
+                  </div>
+
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCheckInDateInput(nowDate);
+                        setCheckInTimeInput(nowTime);
+                      }}
+                      className="flex-1 py-2 px-3 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-emerald-300 text-[11px] font-bold hover:bg-emerald-500/25 cursor-pointer"
+                    >
+                      Pakai Waktu Sekarang ({nowTime})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCheckInDateInput(b.check_in_date);
+                        setCheckInTimeInput(b.check_in_time);
+                      }}
+                      className="flex-1 py-2 px-3 rounded-xl bg-white/5 border border-white/15 text-slate-300 text-[11px] font-bold hover:bg-white/10 cursor-pointer"
+                    >
+                      Sesuai Jadwal ({b.check_in_time})
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="text-[11px] font-bold text-slate-300 block mb-1">Tanggal Check-In</label>
+                      <input
+                        type="date"
+                        required
+                        value={checkInDateInput}
+                        onChange={(e) => setCheckInDateInput(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl bg-white/[0.06] border border-white/15 text-xs text-white focus:outline-none focus:border-emerald-400"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[11px] font-bold text-slate-300 block mb-1">Jam Check-In</label>
+                      <input
+                        type="time"
+                        required
+                        value={checkInTimeInput}
+                        onChange={(e) => setCheckInTimeInput(e.target.value)}
+                        className="w-full px-3 py-2 rounded-xl bg-white/[0.06] border border-white/15 text-xs text-white focus:outline-none focus:border-emerald-400"
+                      />
+                    </div>
+                  </div>
+
+                  <div className="p-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 flex items-center justify-between text-xs">
+                    <span className="text-emerald-200 font-semibold">Check-Out Baru ({b.duration_hours} Jam)</span>
+                    <strong className="text-emerald-300 font-mono">{projectedCheckOut}</strong>
+                  </div>
+
+                  <div className="flex items-center gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setCheckInModalBooking(null)}
+                      className="px-4 py-2.5 rounded-xl bg-white/5 border border-white/15 text-slate-300 text-xs font-bold cursor-pointer"
+                    >
+                      Batal
+                    </button>
+                    <button
+                      type="submit"
+                      disabled={savingCheckIn}
+                      className="flex-1 py-2.5 px-4 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 hover:from-emerald-400 hover:to-teal-400 text-slate-950 font-black text-xs cursor-pointer disabled:opacity-50"
+                    >
+                      {savingCheckIn ? 'Menyimpan...' : b.status === 'checked_in' ? 'Simpan Jam Baru' : 'Konfirmasi Check-In'}
+                    </button>
+                  </div>
+                </form>
+              </motion.div>
+            </div>
+          );
+        })()}
       </AnimatePresence>
     </div>
   );

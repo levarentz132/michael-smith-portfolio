@@ -225,6 +225,13 @@ export async function loginTransitAdmin(username: string, password: string): Pro
   return parseJsonOrThrow<TransitAdminSession>(res, 'Gagal login ke Transit Dashboard.');
 }
 
+export async function fetchTransitAdminMe(token: string): Promise<{ admin: TransitAdminSession['admin'] }> {
+  const res = await fetch(`${TRANSIT_API_ORIGIN}/api/transit/admin/me`, {
+    headers: adminHeaders(token),
+  });
+  return parseJsonOrThrow<{ admin: TransitAdminSession['admin'] }>(res, 'Gagal memuat profil admin.');
+}
+
 // --- Rooms ---
 export async function fetchTransitRooms(
   includeAll = false,
@@ -472,6 +479,9 @@ export async function updateTransitBooking(
   bookingId: number,
   payload: Partial<Pick<TransitBooking, 'status' | 'payment_status' | 'payment_method' | 'notes' | 'guest_id_number'>> & {
     extend_hours?: number;
+    check_in_date?: string;
+    check_in_time?: string;
+    adjust_to_checkin_time?: boolean;
   }
 ): Promise<TransitBooking> {
   const res = await fetch(`${TRANSIT_API_ORIGIN}/api/transit/bookings/${bookingId}`, {
