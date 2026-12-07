@@ -177,6 +177,8 @@ const EMPTY_WALKIN_FORM = {
   status: 'checked_in' as 'pending' | 'confirmed' | 'checked_in',
   source: 'walk_in' as 'walk_in' | 'whatsapp' | 'phone',
   notes: '',
+  custom_amount: '' as string | number,
+  promo_reason: '',
 };
 
 const EMPTY_ADMIN_FORM = {
@@ -397,7 +399,11 @@ export const TransitDashboardPage: React.FC = () => {
     if (!adminSession?.token || !walkInForm.room_id) return;
     setSavingWalkIn(true);
     try {
-      await createFrontDeskWalkIn(adminSession.token, walkInForm);
+      await createFrontDeskWalkIn(adminSession.token, {
+        ...walkInForm,
+        custom_amount: walkInForm.custom_amount !== '' ? Number(walkInForm.custom_amount) : null,
+        promo_reason: walkInForm.promo_reason.trim() || undefined,
+      });
       showToast(
         walkInForm.status === 'checked_in'
           ? 'Tamu berhasil Check-In!'
@@ -792,7 +798,10 @@ export const TransitDashboardPage: React.FC = () => {
       'Check-In Date',
       'Check-In Time',
       'Check-Out',
-      'Amount (IDR)',
+      'Standard Price (IDR)',
+      'Final Amount (IDR)',
+      'Custom Promo',
+      'Promo Reason',
       'Payment Method',
       'Payment Status',
       'Status',
@@ -810,7 +819,10 @@ export const TransitDashboardPage: React.FC = () => {
       b.check_in_date,
       b.check_in_time,
       b.check_out_at || '',
+      b.original_amount ?? b.amount,
       b.amount,
+      b.is_custom_price ? 'YES' : 'NO',
+      b.promo_reason || '',
       b.payment_method,
       b.payment_status,
       b.status,
@@ -1510,6 +1522,11 @@ export const TransitDashboardPage: React.FC = () => {
                             <span className="text-[10px] px-2 py-0.5 rounded-full bg-white/5 text-slate-400 uppercase">
                               {b.source || 'website'}
                             </span>
+                            {Boolean(b.is_custom_price) && (
+                              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-500/20 border border-purple-500/40 text-purple-300">
+                                Custom Promo
+                              </span>
+                            )}
                           </div>
 
                           <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
@@ -1518,8 +1535,18 @@ export const TransitDashboardPage: React.FC = () => {
                             {b.guest_id_number && (
                               <span className="text-[11px] text-slate-400">KTP: {b.guest_id_number}</span>
                             )}
-                            <span className="text-xs text-amber-400 font-black">{formatRp(b.amount)}</span>
+                            <span className="text-xs text-amber-400 font-black">
+                              {formatRp(b.amount)}
+                              {Boolean(b.is_custom_price) && b.original_amount && b.original_amount !== b.amount && (
+                                <span className="ml-1.5 text-[10px] text-slate-500 line-through font-normal">
+                                  {formatRp(b.original_amount)}
+                                </span>
+                              )}
+                            </span>
                           </div>
+                          {b.promo_reason && (
+                            <p className="text-[11px] text-purple-300">Alasan Promo: {b.promo_reason}</p>
+                          )}
 
                           <p className="text-xs text-slate-300">
                             <strong>{b.room_name}</strong> • In:{' '}
@@ -2422,6 +2449,38 @@ export const TransitDashboardPage: React.FC = () => {
                   </div>
                 </div>
 
+                {/* Optional Custom / Promo Price with Guardrail & Audit */}
+                <div className="p-3 rounded-2xl bg-purple-500/10 border border-purple-500/25 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <label className="font-bold text-purple-300 text-[11px]">
+                      Harga Custom / Promo FO (Opsional)
+                    </label>
+                    {!isManager && walkInPrice > 0 && (
+                      <span className="text-[10px] text-slate-400">
+                        Min FO: <strong className="text-amber-300">{formatRp(Math.round(walkInPrice * 0.7))}</strong>
+                      </span>
+                    )}
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <input
+                      type="number"
+                      min={0}
+                      value={walkInForm.custom_amount}
+                      onChange={(e) => setWalkInForm({ ...walkInForm, custom_amount: e.target.value })}
+                      placeholder={`Kosongkan = ${formatRp(walkInPrice)}`}
+                      className="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/10 text-white font-bold"
+                    />
+                    <input
+                      type="text"
+                      required={walkInForm.custom_amount !== '' && Number(walkInForm.custom_amount) !== walkInPrice}
+                      value={walkInForm.promo_reason}
+                      onChange={(e) => setWalkInForm({ ...walkInForm, promo_reason: e.target.value })}
+                      placeholder="Alasan promo (wajib jika custom)"
+                      className="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/10 text-white"
+                    />
+                  </div>
+                </div>
+
                 <div>
                   <label className="font-bold text-slate-300 block mb-1">Catatan</label>
                   <input
@@ -2436,7 +2495,14 @@ export const TransitDashboardPage: React.FC = () => {
                 <div className="pt-3 border-t border-white/10 flex items-center justify-between">
                   <div>
                     <span className="text-[10px] text-slate-400 block uppercase">Total Tarif ({walkInForm.duration_hours} Jam)</span>
-                    <strong className="text-lg font-black text-amber-400">{formatRp(walkInPrice)}</strong>
+                    {walkInForm.custom_amount !== '' && Number(walkInForm.custom_amount) > 0 && Number(walkInForm.custom_amount) !== walkInPrice ? (
+                      <div className="flex items-baseline gap-2">
+                        <strong className="text-lg font-black text-purple-300">{formatRp(Number(walkInForm.custom_amount))}</strong>
+                        <span className="text-xs text-slate-500 line-through">{formatRp(walkInPrice)}</span>
+                      </div>
+                    ) : (
+                      <strong className="text-lg font-black text-amber-400">{formatRp(walkInPrice)}</strong>
+                    )}
                     {walkInPriceResult.appliedRuleName && (
                       <span className="block text-[10px] text-purple-300 font-bold">
                         ⚡ {walkInPriceResult.appliedRuleName}

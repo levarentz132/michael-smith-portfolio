@@ -350,6 +350,9 @@ async function initializeDatabase() {
     await ensureColumn('transit_bookings', 'actual_check_in', "DATETIME DEFAULT NULL");
     await ensureColumn('transit_bookings', 'actual_check_out', "DATETIME DEFAULT NULL");
     await ensureColumn('transit_bookings', 'handled_by', "VARCHAR(100) DEFAULT NULL");
+    await ensureColumn('transit_bookings', 'original_amount', "INT DEFAULT NULL");
+    await ensureColumn('transit_bookings', 'promo_reason', "VARCHAR(255) DEFAULT NULL");
+    await ensureColumn('transit_bookings', 'is_custom_price', "TINYINT(1) DEFAULT 0");
 
     // Seed initial transit rooms if empty
     const [transitRoomCountRows] = await dbConnection.query('SELECT COUNT(*) AS count FROM transit_rooms');
@@ -3827,7 +3830,8 @@ app.post('/api/transit/admin/walkin', requireTransitAdmin, async (req, res) => {
     const {
       room_id, guest_name, guest_phone, guest_email, guest_id_number,
       duration_hours, check_in_date, check_in_time,
-      payment_method, payment_status, status, source, notes
+      payment_method, payment_status, status, source, notes,
+      custom_amount, promo_reason
     } = req.body;
 
     const validDurations = [3, 6, 12, 24];
@@ -3847,7 +3851,31 @@ app.post('/api/transit/admin/walkin', requireTransitAdmin, async (req, res) => {
 
     const [pricingRules] = await pool.query('SELECT * FROM transit_pricing_rules WHERE is_active = 1');
     const resolvedPrice = resolveDynamicTransitPrice(room, dur, finalDate, finalTime, pricingRules);
-    const amount = Number(resolvedPrice.price || 0);
+    const standardAmount = Number(resolvedPrice.price || 0);
+    let amount = standardAmount;
+    let isCustomPrice = 0;
+    let finalPromoReason = promo_reason ? String(promo_reason).trim() : null;
+
+    if (custom_amount !== undefined && custom_amount !== null && String(custom_amount).trim() !== '') {
+      const parsedCustom = Number(custom_amount);
+      if (isNaN(parsedCustom) || parsedCustom <= 0) {
+        return res.status(400).json({ error: 'Harga custom harus berupa angka lebih dari 0.' });
+      }
+      if (parsedCustom !== standardAmount) {
+        if (!finalPromoReason || finalPromoReason.length < 3) {
+          return res.status(400).json({ error: 'Alasan promo / harga custom wajib diisi (minimal 3 karakter).' });
+        }
+        const isCashier = String(req.transitAdmin?.role || '').toLowerCase() === 'cashier';
+        const minAllowedForFo = Math.round(standardAmount * 0.7);
+        if (isCashier && standardAmount > 0 && parsedCustom < minAllowedForFo) {
+          return res.status(403).json({
+            error: `FO / Cashier maksimal diskon 30% (harga minimum Rp ${minAllowedForFo.toLocaleString('id-ID')}). Hubungi Admin/Owner untuk diskon lebih besar.`
+          });
+        }
+        amount = parsedCustom;
+        isCustomPrice = 1;
+      }
+    }
 
     let checkOutAt = '';
     try {
@@ -3867,15 +3895,15 @@ app.post('/api/transit/admin/walkin', requireTransitAdmin, async (req, res) => {
 
     const [result] = await pool.query(
       `INSERT INTO transit_bookings
-        (reference, branch_id, room_id, room_name, location, guest_name, guest_phone, guest_email, guest_id_number, duration_hours, check_in_date, check_in_time, check_out_at, amount, payment_method, payment_status, status, source, handled_by, actual_check_in, notes)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CASE WHEN ? = 'checked_in' THEN NOW() ELSE NULL END, ?)`,
+        (reference, branch_id, room_id, room_name, location, guest_name, guest_phone, guest_email, guest_id_number, duration_hours, check_in_date, check_in_time, check_out_at, amount, original_amount, is_custom_price, promo_reason, payment_method, payment_status, status, source, handled_by, actual_check_in, notes)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CASE WHEN ? = 'checked_in' THEN NOW() ELSE NULL END, ?)`,
       [
         reference, room.branch_id || req.transitAdmin?.branch_id || null, room.id, room.name, room.location,
         String(guest_name).trim(), String(guest_phone).trim(),
         guest_email ? String(guest_email).trim() : null,
         guest_id_number ? String(guest_id_number).trim() : null,
-        dur, finalDate, finalTime, checkOutAt, amount,
-        payment_method || 'cash', payStatus, bookingStatus,
+        dur, finalDate, finalTime, checkOutAt, amount, standardAmount, isCustomPrice, finalPromoReason,
+        payment_method || 'qris', payStatus, bookingStatus,
         source || 'walk_in', handledBy, bookingStatus,
         notes ? String(notes).trim() : null
       ]

@@ -78,6 +78,9 @@ export interface TransitBooking {
   actual_check_in?: string | null;
   actual_check_out?: string | null;
   amount: number;
+  original_amount?: number | null;
+  is_custom_price?: boolean | number;
+  promo_reason?: string | null;
   payment_method: string;
   payment_status: 'unpaid' | 'paid' | 'refunded';
   status: 'pending' | 'confirmed' | 'checked_in' | 'checked_out' | 'cancelled';
@@ -335,6 +338,8 @@ export async function createFrontDeskWalkIn(
     status: 'pending' | 'confirmed' | 'checked_in';
     source: 'walk_in' | 'whatsapp' | 'phone';
     notes?: string;
+    custom_amount?: number | null;
+    promo_reason?: string;
   }
 ): Promise<TransitBooking> {
   const res = await fetch(`${TRANSIT_API_ORIGIN}/api/transit/admin/walkin`, {
