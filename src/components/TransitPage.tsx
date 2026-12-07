@@ -34,6 +34,7 @@ import {
   createTransitBooking,
   createTransitDokuCheckout,
   fetchTransitBookingStatus,
+  fetchTransitPaymentConfig,
   fetchPublicTransitPricingRules,
   resolveDynamicTransitPrice,
   sendTransitWhatsappOtp,
@@ -152,7 +153,8 @@ export const TransitPage: React.FC<TransitPageProps> = ({
     d.setHours(d.getHours() + 1, 0, 0, 0);
     return `${String(d.getHours()).padStart(2, '0')}:00`;
   });
-  const [paymentMethod, setPaymentMethod] = useState<'doku' | 'whatsapp' | 'cash'>('doku');
+  const [dokuConfigured, setDokuConfigured] = useState(false);
+  const [paymentMethod, setPaymentMethod] = useState<'doku' | 'whatsapp' | 'cash'>('whatsapp');
   const [notes, setNotes] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -176,11 +178,14 @@ export const TransitPage: React.FC<TransitPageProps> = ({
     Promise.all([
       fetchTransitRooms(false),
       fetchPublicTransitPricingRules().catch(() => [] as TransitPricingRule[]),
+      fetchTransitPaymentConfig().catch(() => ({ doku_configured: false, doku_env: 'production' })),
     ])
-      .then(([data, rules]) => {
+      .then(([data, rules, payCfg]) => {
         if (active) {
           setRooms(data);
           setPricingRules(rules);
+          setDokuConfigured(Boolean(payCfg?.doku_configured));
+          setPaymentMethod(payCfg?.doku_configured ? 'doku' : 'whatsapp');
           setErrorMsg(null);
         }
       })
@@ -957,15 +962,17 @@ export const TransitPage: React.FC<TransitPageProps> = ({
                     </div>
                   </div>
 
-                  <button
-                    type="button"
-                    disabled={retryingDoku}
-                    onClick={() => handlePayViaDoku(createdResult.booking.reference)}
-                    className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-amber-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-slate-950 font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-lg shadow-amber-500/20 cursor-pointer disabled:opacity-50"
-                  >
-                    {retryingDoku ? <RefreshCw size={15} className="animate-spin" /> : <CreditCard size={16} />}
-                    <span>{retryingDoku ? 'Membuka DOKU...' : 'Bayar Online via DOKU (QRIS / VA)'}</span>
-                  </button>
+                  {dokuConfigured && (
+                    <button
+                      type="button"
+                      disabled={retryingDoku}
+                      onClick={() => handlePayViaDoku(createdResult.booking.reference)}
+                      className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-amber-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-slate-950 font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-lg shadow-amber-500/20 cursor-pointer disabled:opacity-50"
+                    >
+                      {retryingDoku ? <RefreshCw size={15} className="animate-spin" /> : <CreditCard size={16} />}
+                      <span>{retryingDoku ? 'Membuka DOKU...' : 'Bayar Online via DOKU (QRIS / VA)'}</span>
+                    </button>
+                  )}
 
                   <a
                     href={`https://wa.me/${(createdResult.whatsapp_number || settings?.whatsapp_number || '6281234567890').replace(/[^0-9]/g, '')}?text=${encodeURIComponent(
@@ -1235,9 +1242,9 @@ export const TransitPage: React.FC<TransitPageProps> = ({
                       <CreditCard size={12} className="text-amber-400" />
                       Metode Pembayaran
                     </label>
-                    <div className="grid grid-cols-3 gap-2">
+                    <div className={`grid gap-2 ${dokuConfigured ? 'grid-cols-3' : 'grid-cols-2'}`}>
                       {[
-                        { id: 'doku', label: 'DOKU (QRIS / VA)' },
+                        ...(dokuConfigured ? [{ id: 'doku', label: 'DOKU (QRIS / VA)' }] : []),
                         { id: 'whatsapp', label: 'Konfirmasi WA' },
                         { id: 'cash', label: 'Bayar di Lokasi' },
                       ].map((m) => (

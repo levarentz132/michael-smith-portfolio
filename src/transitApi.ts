@@ -369,6 +369,16 @@ export async function fetchTransitBookingStatus(reference: string): Promise<{
   return parseJsonOrThrow(res, 'Gagal memeriksa status pembayaran pesanan.');
 }
 
+export async function fetchTransitPaymentConfig(): Promise<{
+  doku_configured: boolean;
+  doku_env: string;
+}> {
+  const res = await fetch(`${TRANSIT_API_ORIGIN}/api/transit/payment-config`, {
+    headers: { 'Accept': 'application/json' },
+  });
+  return parseJsonOrThrow(res, 'Gagal memuat konfigurasi pembayaran.');
+}
+
 export async function fetchPublicTransitPricingRules(): Promise<TransitPricingRule[]> {
   const res = await fetch(`${TRANSIT_API_ORIGIN}/api/transit/pricing-rules/public`, {
     headers: { 'Accept': 'application/json' },

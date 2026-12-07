@@ -26,6 +26,7 @@ import {
   fetchMyTransitBookings,
   createTransitDokuCheckout,
   fetchTransitBookingStatus,
+  fetchTransitPaymentConfig,
   type TransitBooking,
 } from '../transitApi';
 
@@ -64,6 +65,13 @@ export const MyTransitBookingsPage: React.FC<MyTransitBookingsPageProps> = ({
   const [payingRef, setPayingRef] = useState<string | null>(null);
   const [checkingRef, setCheckingRef] = useState<string | null>(null);
   const [copiedRef, setCopiedRef] = useState<string | null>(null);
+  const [dokuConfigured, setDokuConfigured] = useState(false);
+
+  useEffect(() => {
+    fetchTransitPaymentConfig()
+      .then((cfg) => setDokuConfigured(Boolean(cfg?.doku_configured)))
+      .catch(() => setDokuConfigured(false));
+  }, []);
 
   useSEO({
     title: 'Dashboard Transit Saya | Highlanderstay',
@@ -473,19 +481,21 @@ export const MyTransitBookingsPage: React.FC<MyTransitBookingsPageProps> = ({
                             >
                               {checkingRef === b.reference ? 'Mengecek...' : 'Cek Status'}
                             </button>
-                            <button
-                              type="button"
-                              disabled={payingRef === b.reference}
-                              onClick={() => handlePayViaDoku(b.reference)}
-                              className="px-4 py-2 rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-slate-950 font-black text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                            >
-                              {payingRef === b.reference ? (
-                                <RefreshCw size={13} className="animate-spin" />
-                              ) : (
-                                <ExternalLink size={13} />
-                              )}
-                              <span>{payingRef === b.reference ? 'Membuka DOKU...' : 'Bayar via DOKU'}</span>
-                            </button>
+                            {dokuConfigured && (
+                              <button
+                                type="button"
+                                disabled={payingRef === b.reference}
+                                onClick={() => handlePayViaDoku(b.reference)}
+                                className="px-4 py-2 rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-slate-950 font-black text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                              >
+                                {payingRef === b.reference ? (
+                                  <RefreshCw size={13} className="animate-spin" />
+                                ) : (
+                                  <ExternalLink size={13} />
+                                )}
+                                <span>{payingRef === b.reference ? 'Membuka DOKU...' : 'Bayar via DOKU'}</span>
+                              </button>
+                            )}
                           </div>
                         ) : isPaid ? (
                           <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-400">

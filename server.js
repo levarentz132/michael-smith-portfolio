@@ -3956,16 +3956,27 @@ app.get('/api/transit/my-bookings', async (req, res) => {
 function getDokuConfig() {
   const clientId = String(process.env.DOKU_CLIENT_ID || '').trim();
   const secretKey = String(process.env.DOKU_SECRET_KEY || '').trim();
-  const env = String(process.env.DOKU_ENV || 'sandbox').trim().toLowerCase();
-  const baseUrl = env === 'production' ? 'https://api.doku.com' : 'https://api-sandbox.doku.com';
+  const env = String(process.env.DOKU_ENV || 'production').trim().toLowerCase();
+  const baseUrl = env === 'sandbox' ? 'https://api-sandbox.doku.com' : 'https://api.doku.com';
+  const allowSimulator = String(process.env.ALLOW_DOKU_SIMULATOR || '').toLowerCase() === 'true';
   return {
     clientId,
     secretKey,
     env,
     baseUrl,
+    allowSimulator,
     isConfigured: Boolean(clientId && secretKey),
   };
 }
+
+// GET Public Transit Payment Configuration
+app.get('/api/transit/payment-config', (req, res) => {
+  const doku = getDokuConfig();
+  res.json({
+    doku_configured: doku.isConfigured,
+    doku_env: doku.env,
+  });
+});
 
 function buildDokuSignature({ clientId, secretKey, requestId, timestamp, targetPath, bodyString }) {
   let digest = '';
@@ -4134,7 +4145,14 @@ app.post('/api/transit/bookings/:reference/doku-checkout', async (req, res) => {
       });
     }
 
-    // Local Sandbox Simulator fallback (when DOKU_CLIENT_ID / DOKU_SECRET_KEY are not yet in .env)
+    // Never show sandbox simulator in production/default mode
+    if (!doku.allowSimulator) {
+      return res.status(503).json({
+        error:
+          'Pembayaran online DOKU belum dikonfigurasi di server (DOKU_CLIENT_ID & DOKU_SECRET_KEY belum diisi). Silakan gunakan Konfirmasi WhatsApp atau Bayar di Lokasi.',
+      });
+    }
+
     const simulatorUrl = `/api/transit/doku/sandbox-checkout/${encodeURIComponent(booking.reference)}?return_url=${encodeURIComponent(returnUrl)}&cancel_url=${encodeURIComponent(cancelUrl)}`;
     await updateTransitBookingPaymentByRef(booking.reference, { payment_method: 'doku_sandbox' }, useMemory);
 
@@ -4152,12 +4170,12 @@ app.post('/api/transit/bookings/:reference/doku-checkout', async (req, res) => {
   }
 });
 
-// GET Built-in DOKU Sandbox Checkout Simulator Page (for local testing before DOKU credentials are added)
+// GET Built-in DOKU Sandbox Checkout Simulator Page (disabled unless ALLOW_DOKU_SIMULATOR=true)
 app.get('/api/transit/doku/sandbox-checkout/:reference', async (req, res) => {
   try {
     const doku = getDokuConfig();
-    if (doku.env === 'production') {
-      return res.status(403).send('Sandbox simulator disabled in production.');
+    if (!doku.allowSimulator) {
+      return res.status(403).send('Sandbox simulator dinonaktifkan.');
     }
     const reference = String(req.params.reference || '').trim();
     const returnUrl = String(req.query.return_url || '/transit');
@@ -4270,12 +4288,12 @@ app.get('/api/transit/doku/sandbox-checkout/:reference', async (req, res) => {
   }
 });
 
-// POST Complete Local Sandbox Payment
+// POST Complete Local Sandbox Payment (disabled unless ALLOW_DOKU_SIMULATOR=true)
 app.post('/api/transit/doku/sandbox-complete/:reference', async (req, res) => {
   try {
     const doku = getDokuConfig();
-    if (doku.env === 'production') {
-      return res.status(403).json({ error: 'Sandbox completion disabled in production.' });
+    if (!doku.allowSimulator) {
+      return res.status(403).json({ error: 'Sandbox simulator dinonaktifkan.' });
     }
     const reference = String(req.params.reference || '').trim();
     const channel = String(req.body?.channel || 'qris').trim().toLowerCase().replace(/[^a-z0-9_]/g, '');
