@@ -229,11 +229,10 @@ export const TransitDashboardPage: React.FC = () => {
   const [editingRule, setEditingRule] = useState<TransitPricingRule | null>(null);
   const [pricingForm, setPricingForm] = useState(EMPTY_PRICING_FORM);
   const [savingRule, setSavingRule] = useState(false);
-  const [priceDrafts, setPriceDrafts] = useState<
-    Record<number, { price_3h: number; price_6h: number; price_12h: number; price_24h: number }>
+  const [branchPriceDrafts, setBranchPriceDrafts] = useState<
+    Record<string, { price_3h: number; price_6h: number; price_12h: number; price_24h: number }>
   >({});
-  const [savingPriceId, setSavingPriceId] = useState<number | null>(null);
-  const [savingAllPrices, setSavingAllPrices] = useState(false);
+  const [savingBranchPriceKey, setSavingBranchPriceKey] = useState<string | null>(null);
   const [selectedBranchFilter, setSelectedBranchFilter] = useState<string>('all');
   const [newBranchName, setNewBranchName] = useState('');
   const [newBranchCity, setNewBranchCity] = useState('Jakarta Barat');
@@ -570,86 +569,79 @@ export const TransitDashboardPage: React.FC = () => {
     }
   };
 
-  const getRoomDraft = (room: TransitRoom) =>
-    priceDrafts[room.id] || {
-      price_3h: room.price_3h,
-      price_6h: room.price_6h,
-      price_12h: room.price_12h,
-      price_24h: room.price_24h,
+  const getBranchPriceDraft = (group: { key: string; rooms: TransitRoom[] }) => {
+    if (branchPriceDrafts[group.key]) return branchPriceDrafts[group.key];
+    const sample = group.rooms[0];
+    return {
+      price_3h: sample?.price_3h ?? 0,
+      price_6h: sample?.price_6h ?? 0,
+      price_12h: sample?.price_12h ?? 0,
+      price_24h: sample?.price_24h ?? 0,
     };
+  };
 
-  const isRoomPriceDirty = (room: TransitRoom) => {
-    const d = priceDrafts[room.id];
-    if (!d) return false;
-    return (
-      Number(d.price_3h) !== Number(room.price_3h) ||
-      Number(d.price_6h) !== Number(room.price_6h) ||
-      Number(d.price_12h) !== Number(room.price_12h) ||
-      Number(d.price_24h) !== Number(room.price_24h)
+  const hasBranchPriceMismatch = (group: { rooms: TransitRoom[] }) => {
+    if (group.rooms.length <= 1) return false;
+    const first = group.rooms[0];
+    return group.rooms.some(
+      (r) =>
+        Number(r.price_3h) !== Number(first.price_3h) ||
+        Number(r.price_6h) !== Number(first.price_6h) ||
+        Number(r.price_12h) !== Number(first.price_12h) ||
+        Number(r.price_24h) !== Number(first.price_24h)
     );
   };
 
-  const updatePriceDraftField = (
-    room: TransitRoom,
+  const isBranchPriceDirty = (group: { key: string; rooms: TransitRoom[] }) => {
+    const d = branchPriceDrafts[group.key];
+    if (!d) return hasBranchPriceMismatch(group);
+    return group.rooms.some(
+      (r) =>
+        Number(d.price_3h) !== Number(r.price_3h) ||
+        Number(d.price_6h) !== Number(r.price_6h) ||
+        Number(d.price_12h) !== Number(r.price_12h) ||
+        Number(d.price_24h) !== Number(r.price_24h)
+    );
+  };
+
+  const updateBranchPriceDraftField = (
+    group: { key: string; rooms: TransitRoom[] },
     field: 'price_3h' | 'price_6h' | 'price_12h' | 'price_24h',
     value: number
   ) => {
-    const cur = getRoomDraft(room);
-    setPriceDrafts((prev) => ({
+    const cur = getBranchPriceDraft(group);
+    setBranchPriceDrafts((prev) => ({
       ...prev,
-      [room.id]: { ...cur, [field]: value },
+      [group.key]: { ...cur, [field]: value },
     }));
   };
 
-  const handleSaveInlinePrice = async (room: TransitRoom) => {
-    if (!adminSession?.token) return;
-    const d = getRoomDraft(room);
-    setSavingPriceId(room.id);
-    try {
-      await updateTransitRoom(adminSession.token, room.id, {
-        price_3h: Number(d.price_3h || 0),
-        price_6h: Number(d.price_6h || 0),
-        price_12h: Number(d.price_12h || 0),
-        price_24h: Number(d.price_24h || 0),
-      });
-      setPriceDrafts((prev) => {
-        const next = { ...prev };
-        delete next[room.id];
-        return next;
-      });
-      showToast(`Tarif ${room.room_code || room.name} tersimpan.`);
-      await loadAllData();
-    } catch (err: any) {
-      showToast(err.message || 'Gagal menyimpan harga.');
-    } finally {
-      setSavingPriceId(null);
-    }
-  };
-
-  const dirtyRoomsList = rooms.filter((r) => isRoomPriceDirty(r));
-
-  const handleSaveAllInlinePrices = async () => {
-    if (!adminSession?.token || dirtyRoomsList.length === 0) return;
-    setSavingAllPrices(true);
+  const handleSaveBranchPrice = async (group: { key: string; name: string; rooms: TransitRoom[] }) => {
+    if (!adminSession?.token || group.rooms.length === 0) return;
+    const d = getBranchPriceDraft(group);
+    setSavingBranchPriceKey(group.key);
     try {
       await Promise.all(
-        dirtyRoomsList.map((room) => {
-          const d = getRoomDraft(room);
-          return updateTransitRoom(adminSession.token, room.id, {
+        group.rooms.map((room) =>
+          updateTransitRoom(adminSession.token, room.id, {
             price_3h: Number(d.price_3h || 0),
             price_6h: Number(d.price_6h || 0),
             price_12h: Number(d.price_12h || 0),
             price_24h: Number(d.price_24h || 0),
-          });
-        })
+          })
+        )
       );
-      setPriceDrafts({});
-      showToast(`${dirtyRoomsList.length} kamar berhasil diperbarui harganya.`);
+      setBranchPriceDrafts((prev) => {
+        const next = { ...prev };
+        delete next[group.key];
+        return next;
+      });
+      showToast(`Tarif ${group.rooms.length} kamar di ${group.name} berhasil diperbarui.`);
       await loadAllData();
     } catch (err: any) {
-      showToast(err.message || 'Gagal menyimpan semua harga.');
+      showToast(err.message || 'Gagal menyimpan tarif cabang.');
     } finally {
-      setSavingAllPrices(false);
+      setSavingBranchPriceKey(null);
     }
   };
 
@@ -1927,24 +1919,18 @@ export const TransitDashboardPage: React.FC = () => {
                 )}
               </div>
 
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <p className="text-xs text-slate-400">
-                  Edit harga 3h / 6h / 12h / 24h langsung di tabel lalu klik Simpan.
-                </p>
-                <div className="flex items-center gap-2">
-                  {dirtyRoomsList.length > 0 && (
-                    <button
-                      type="button"
-                      disabled={savingAllPrices}
-                      onClick={handleSaveAllInlinePrices}
-                      className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs flex items-center gap-1.5 shadow-lg shadow-emerald-500/20 cursor-pointer disabled:opacity-50"
-                    >
-                      <CheckCircle2 size={14} />
-                      <span>
-                        {savingAllPrices ? 'Menyimpan...' : `Simpan Semua (${dirtyRoomsList.length})`}
-                      </span>
-                    </button>
-                  )}
+              {/* Branch-Level Pricing Table (1 Row per Cabang) */}
+              <div className="bg-[#0e1424] border border-white/10 rounded-2xl overflow-hidden shadow-xl">
+                <div className="px-4 py-3 bg-white/[0.04] border-b border-white/10 flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-black text-white flex items-center gap-2">
+                      <Building2 size={15} className="text-amber-400" />
+                      <span>Atur Harga Standar per Cabang</span>
+                    </h3>
+                    <p className="text-[11px] text-slate-400 mt-0.5">
+                      Ubah 1 kali per cabang — otomatis diterapkan ke seluruh kamar di cabang tersebut.
+                    </p>
+                  </div>
                   <button
                     type="button"
                     onClick={openCreateRoom}
@@ -1954,78 +1940,60 @@ export const TransitDashboardPage: React.FC = () => {
                     <span>Tambah Kamar</span>
                   </button>
                 </div>
-              </div>
 
-              {/* Spreadsheet-style Room & Price Management Table */}
-              <div className="bg-[#0e1424] border border-white/10 rounded-2xl overflow-hidden shadow-xl">
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse min-w-[780px]">
+                  <table className="w-full text-left border-collapse min-w-[740px]">
                     <thead>
-                      <tr className="bg-white/[0.04] border-b border-white/10 text-[10px] uppercase tracking-wider text-slate-400">
-                        <th className="py-3 px-3.5 font-bold">Kamar &amp; Cabang</th>
-                        <th className="py-3 px-2.5 font-bold">Status</th>
-                        <th className="py-3 px-2 font-bold text-amber-300">3 Jam (Rp)</th>
-                        <th className="py-3 px-2 font-bold text-amber-300">6 Jam (Rp)</th>
-                        <th className="py-3 px-2 font-bold text-amber-300">12 Jam (Rp)</th>
-                        <th className="py-3 px-2 font-bold text-amber-300">24 Jam (Rp)</th>
-                        <th className="py-3 px-3.5 font-bold text-right">Aksi</th>
+                      <tr className="bg-black/20 border-b border-white/10 text-[10px] uppercase tracking-wider text-slate-400">
+                        <th className="py-2.5 px-4 font-bold">Cabang</th>
+                        <th className="py-2.5 px-2 font-bold text-amber-300">3 Jam (Rp)</th>
+                        <th className="py-2.5 px-2 font-bold text-amber-300">6 Jam (Rp)</th>
+                        <th className="py-2.5 px-2 font-bold text-amber-300">12 Jam (Rp)</th>
+                        <th className="py-2.5 px-2 font-bold text-amber-300">24 Jam (Rp)</th>
+                        <th className="py-2.5 px-4 font-bold text-right">Aksi</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-white/[0.06] text-xs">
-                      {rooms.map((room) => {
-                        const st = room.room_status || (room.is_available ? 'available' : 'maintenance');
-                        const draft = getRoomDraft(room);
-                        const dirty = isRoomPriceDirty(room);
-                        const isSavingThis = savingPriceId === room.id;
+                      {groupedRoomsByBranch.map((group) => {
+                        const draft = getBranchPriceDraft(group);
+                        const mismatch = hasBranchPriceMismatch(group);
+                        const dirty = isBranchPriceDirty(group);
+                        const isSavingThis = savingBranchPriceKey === group.key;
+                        const sample = group.rooms[0];
 
                         return (
                           <tr
-                            key={room.id}
+                            key={group.key}
                             className={`transition-colors ${
                               dirty ? 'bg-amber-500/[0.06]' : 'hover:bg-white/[0.02]'
                             }`}
                           >
-                            <td className="py-2.5 px-3.5">
-                              <div className="flex items-center gap-2">
-                                <span className="px-2 py-0.5 rounded-lg bg-white/10 text-amber-300 font-mono text-[10px] font-black shrink-0">
-                                  {room.room_code || `TR-${String(room.id).padStart(3, '0')}`}
+                            <td className="py-3 px-4">
+                              <p className="font-black text-white">{group.name}</p>
+                              <div className="flex items-center gap-1.5 mt-0.5">
+                                <span className="text-[10px] text-slate-400">
+                                  {group.rooms.length} Kamar
                                 </span>
-                                <div className="min-w-0">
-                                  <p className="font-bold text-white truncate max-w-[190px]">{room.name}</p>
-                                  <p className="text-[10px] text-slate-400 truncate max-w-[190px]">
-                                    {room.branch_name || room.location} • {room.room_type}
-                                  </p>
-                                </div>
+                                {mismatch && (
+                                  <span className="px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 text-[9px] font-bold">
+                                    Tarif kamar belum seragam
+                                  </span>
+                                )}
                               </div>
                             </td>
 
-                            <td className="py-2.5 px-2.5">
-                              <select
-                                value={st}
-                                onChange={(e) =>
-                                  handleChangeRoomStatus(room, e.target.value as RoomHousekeepingStatus)
-                                }
-                                className="px-2 py-1.5 rounded-lg bg-white/[0.06] border border-white/10 text-[11px] font-bold text-white focus:outline-none"
-                              >
-                                <option value="available" className="bg-[#0e1424]">Ready</option>
-                                <option value="occupied" className="bg-[#0e1424]">Occupied</option>
-                                <option value="dirty" className="bg-[#0e1424]">Dirty</option>
-                                <option value="maintenance" className="bg-[#0e1424]">Maintenance</option>
-                              </select>
-                            </td>
-
                             {(['price_3h', 'price_6h', 'price_12h', 'price_24h'] as const).map((field) => (
-                              <td key={field} className="py-2.5 px-1.5">
+                              <td key={field} className="py-3 px-2">
                                 <input
                                   type="number"
                                   min={0}
                                   step={5000}
                                   value={draft[field]}
                                   onChange={(e) =>
-                                    updatePriceDraftField(room, field, Number(e.target.value))
+                                    updateBranchPriceDraftField(group, field, Number(e.target.value))
                                   }
-                                  className={`w-24 px-2 py-1.5 rounded-lg border text-xs font-bold font-mono focus:outline-none ${
-                                    Number(draft[field]) !== Number(room[field])
+                                  className={`w-28 px-2.5 py-1.5 rounded-lg border text-xs font-bold font-mono focus:outline-none ${
+                                    sample && Number(draft[field]) !== Number(sample[field])
                                       ? 'bg-amber-500/15 border-amber-400 text-amber-200'
                                       : 'bg-black/35 border-white/10 text-white focus:border-amber-400'
                                   }`}
@@ -2033,40 +2001,30 @@ export const TransitDashboardPage: React.FC = () => {
                               </td>
                             ))}
 
-                            <td className="py-2.5 px-3.5 text-right">
-                              <div className="inline-flex items-center gap-1.5">
-                                {dirty && (
-                                  <button
-                                    type="button"
-                                    disabled={isSavingThis}
-                                    onClick={() => handleSaveInlinePrice(room)}
-                                    className="px-2.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-[11px] flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                                  >
-                                    {isSavingThis ? (
-                                      <RefreshCw size={12} className="animate-spin" />
-                                    ) : (
-                                      <CheckCircle2 size={12} />
-                                    )}
-                                    <span>Simpan</span>
-                                  </button>
+                            <td className="py-3 px-4 text-right">
+                              <button
+                                type="button"
+                                disabled={isSavingThis || !dirty}
+                                onClick={() => handleSaveBranchPrice(group)}
+                                className={`px-3.5 py-2 rounded-xl font-black text-[11px] inline-flex items-center gap-1.5 transition-all ${
+                                  dirty
+                                    ? 'bg-emerald-500 hover:bg-emerald-400 text-slate-950 shadow-lg shadow-emerald-500/20 cursor-pointer'
+                                    : 'bg-white/[0.06] text-slate-500 cursor-not-allowed'
+                                } disabled:opacity-60`}
+                              >
+                                {isSavingThis ? (
+                                  <RefreshCw size={12} className="animate-spin" />
+                                ) : (
+                                  <CheckCircle2 size={12} />
                                 )}
-                                <button
-                                  type="button"
-                                  onClick={() => openEditRoom(room)}
-                                  className="p-1.5 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300 hover:bg-amber-500/25 cursor-pointer"
-                                  title="Edit Detail Kamar"
-                                >
-                                  <Edit3 size={14} />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeleteRoom(room)}
-                                  className="p-1.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-300 hover:bg-rose-500/20 cursor-pointer"
-                                  title="Hapus Kamar"
-                                >
-                                  <Trash2 size={14} />
-                                </button>
-                              </div>
+                                <span>
+                                  {isSavingThis
+                                    ? 'Menyimpan...'
+                                    : mismatch
+                                    ? 'Samakan & Simpan'
+                                    : 'Simpan Cabang'}
+                                </span>
+                              </button>
                             </td>
                           </tr>
                         );
@@ -2074,6 +2032,115 @@ export const TransitDashboardPage: React.FC = () => {
                     </tbody>
                   </table>
                 </div>
+              </div>
+
+              {/* Room List Grouped by Branch */}
+              <div className="space-y-4">
+                {groupedRoomsByBranch.map((group) => (
+                  <div
+                    key={group.key}
+                    className="bg-[#0e1424] border border-white/10 rounded-2xl overflow-hidden shadow-xl"
+                  >
+                    <div className="px-4 py-2.5 bg-white/[0.04] border-b border-white/10 flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <Building2 size={14} className="text-amber-400" />
+                        <h4 className="text-xs font-black text-white">Daftar Kamar — {group.name}</h4>
+                        <span className="px-2 py-0.5 rounded-full bg-white/10 text-[10px] font-bold text-slate-300">
+                          {group.rooms.length} Kamar
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-left border-collapse min-w-[680px]">
+                        <thead>
+                          <tr className="bg-black/20 border-b border-white/10 text-[10px] uppercase tracking-wider text-slate-400">
+                            <th className="py-2.5 px-3.5 font-bold">Kamar</th>
+                            <th className="py-2.5 px-2.5 font-bold">Status</th>
+                            <th className="py-2.5 px-3 font-bold">Tarif Aktif (3h • 6h • 12h • 24h)</th>
+                            <th className="py-2.5 px-3.5 font-bold text-right">Aksi</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-white/[0.06] text-xs">
+                          {group.rooms.map((room) => {
+                            const st = room.room_status || (room.is_available ? 'available' : 'maintenance');
+
+                            return (
+                              <tr key={room.id} className="hover:bg-white/[0.02] transition-colors">
+                                <td className="py-2.5 px-3.5">
+                                  <div className="flex items-center gap-2">
+                                    <span className="px-2 py-0.5 rounded-lg bg-white/10 text-amber-300 font-mono text-[10px] font-black shrink-0">
+                                      {room.room_code || `TR-${String(room.id).padStart(3, '0')}`}
+                                    </span>
+                                    <div className="min-w-0">
+                                      <p className="font-bold text-white truncate max-w-[200px]">{room.name}</p>
+                                      <p className="text-[10px] text-slate-400 truncate max-w-[200px]">
+                                        {room.room_type}
+                                      </p>
+                                    </div>
+                                  </div>
+                                </td>
+
+                                <td className="py-2.5 px-2.5">
+                                  <select
+                                    value={st}
+                                    onChange={(e) =>
+                                      handleChangeRoomStatus(room, e.target.value as RoomHousekeepingStatus)
+                                    }
+                                    className="px-2 py-1.5 rounded-lg bg-white/[0.06] border border-white/10 text-[11px] font-bold text-white focus:outline-none"
+                                  >
+                                    <option value="available" className="bg-[#0e1424]">Ready</option>
+                                    <option value="occupied" className="bg-[#0e1424]">Occupied</option>
+                                    <option value="dirty" className="bg-[#0e1424]">Dirty</option>
+                                    <option value="maintenance" className="bg-[#0e1424]">Maintenance</option>
+                                  </select>
+                                </td>
+
+                                <td className="py-2.5 px-3">
+                                  <div className="flex items-center gap-1.5 flex-wrap text-[11px]">
+                                    <span className="px-2 py-0.5 rounded-lg bg-white/[0.04] text-slate-300">
+                                      3h: <strong className="text-amber-300">{formatRp(room.price_3h)}</strong>
+                                    </span>
+                                    <span className="px-2 py-0.5 rounded-lg bg-white/[0.04] text-slate-300">
+                                      6h: <strong className="text-amber-300">{formatRp(room.price_6h)}</strong>
+                                    </span>
+                                    <span className="px-2 py-0.5 rounded-lg bg-white/[0.04] text-slate-300">
+                                      12h: <strong className="text-amber-300">{formatRp(room.price_12h)}</strong>
+                                    </span>
+                                    <span className="px-2 py-0.5 rounded-lg bg-white/[0.04] text-slate-300">
+                                      24h: <strong className="text-amber-300">{formatRp(room.price_24h)}</strong>
+                                    </span>
+                                  </div>
+                                </td>
+
+                                <td className="py-2.5 px-3.5 text-right">
+                                  <div className="inline-flex items-center gap-1.5">
+                                    <button
+                                      type="button"
+                                      onClick={() => openEditRoom(room)}
+                                      className="p-1.5 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300 hover:bg-amber-500/25 cursor-pointer"
+                                      title="Edit Detail Kamar"
+                                    >
+                                      <Edit3 size={14} />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteRoom(room)}
+                                      className="p-1.5 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-300 hover:bg-rose-500/20 cursor-pointer"
+                                      title="Hapus Kamar"
+                                    >
+                                      <Trash2 size={14} />
+                                    </button>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                ))}
               </div>
             </div>
           )}
