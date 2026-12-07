@@ -386,6 +386,24 @@ export const TransitDashboardPage: React.FC = () => {
     return counts;
   }, [rooms, activeBookingByRoomId]);
 
+  // Group rooms by branch for Front Office grouped table view
+  const groupedRoomsByBranch = useMemo(() => {
+    const groups = new Map<string, { key: string; name: string; branchId: number | null; rooms: TransitRoom[] }>();
+    rooms.forEach((r) => {
+      const key = r.branch_id ? `branch-${r.branch_id}` : 'branch-unassigned';
+      const name = r.branch_name || (r.branch_id ? `Cabang #${r.branch_id}` : 'Cabang Lainnya / Umum');
+      if (!groups.has(key)) {
+        groups.set(key, { key, name, branchId: r.branch_id ?? null, rooms: [] });
+      }
+      groups.get(key)!.rooms.push(r);
+    });
+    return Array.from(groups.values()).sort((a, b) => {
+      if (a.branchId === null && b.branchId !== null) return 1;
+      if (a.branchId !== null && b.branchId === null) return -1;
+      return (a.branchId || 0) - (b.branchId || 0);
+    });
+  }, [rooms]);
+
   // --- Walk-In / Front Desk Booking ---
   const openWalkInModal = (preselectedRoomId?: number) => {
     const defaultRoom = preselectedRoomId || rooms.find((r) => r.is_available)?.id || rooms[0]?.id || 0;
@@ -1289,223 +1307,277 @@ export const TransitDashboardPage: React.FC = () => {
                 </button>
               </div>
 
-              {/* Live Room Rack Grid (2-column mobile flex/grid for fast management) */}
-              <div className="grid grid-cols-2 xl:grid-cols-3 gap-2.5 sm:gap-4">
-                {rooms.map((room) => {
-                  const activeGuest = activeBookingByRoomId.get(room.id);
-                  const effectiveStatus: RoomHousekeepingStatus = activeGuest
-                    ? 'occupied'
-                    : (room.room_status || (room.is_available ? 'available' : 'maintenance'));
-                  const meta = ROOM_STATUS_META[effectiveStatus];
+              {/* Grouped Front Office Tables by Branch */}
+              <div className="space-y-5">
+                {groupedRoomsByBranch.map((group) => {
+                  const gReady = group.rooms.filter((r) => {
+                    const st = activeBookingByRoomId.has(r.id) ? 'occupied' : (r.room_status || (r.is_available ? 'available' : 'maintenance'));
+                    return st === 'available';
+                  }).length;
+                  const gOccupied = group.rooms.filter((r) => activeBookingByRoomId.has(r.id) || r.room_status === 'occupied').length;
+                  const gDirty = group.rooms.filter((r) => !activeBookingByRoomId.has(r.id) && r.room_status === 'dirty').length;
+                  const nowDate = todayStr();
+                  const nowTime = currentTimeStr();
 
                   return (
                     <div
-                      key={room.id}
-                      className={`bg-[#0e1424] border rounded-2xl sm:rounded-3xl p-2.5 sm:p-4 flex flex-col justify-between gap-2.5 sm:gap-4 transition-all ${meta.borderCls}`}
+                      key={group.key}
+                      className="bg-[#0e1424] border border-white/10 rounded-2xl overflow-hidden shadow-xl"
                     >
-                      <div>
-                        <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-1.5 mb-1.5">
-                          <div className="min-w-0">
-                            <div className="flex items-center justify-between sm:justify-start gap-1.5">
-                              <span className="font-mono text-[10px] sm:text-xs font-black px-1.5 sm:px-2 py-0.5 rounded-lg bg-white/10 text-amber-300">
-                                {room.room_code || `TR-${String(room.id).padStart(3, '0')}`}
-                              </span>
-                              <span className={`sm:hidden w-2.5 h-2.5 rounded-full shrink-0 ${meta.dotCls}`} title={meta.label} />
-                              <span className="hidden sm:inline text-[11px] text-slate-400 truncate">{room.room_type}</span>
-                            </div>
-                            <h3 className="text-xs sm:text-sm font-bold text-white mt-1.5 line-clamp-2 sm:truncate leading-tight">{room.name}</h3>
-                            <p className="text-[10px] sm:text-[11px] text-slate-400 truncate mt-0.5">{room.location}</p>
-                          </div>
-                          <span className={`hidden sm:inline-block px-2.5 py-1 rounded-full border text-[10px] font-black shrink-0 ${meta.badgeCls}`}>
-                            {meta.label}
+                      {/* Branch Group Header */}
+                      <div className="px-4 py-3 bg-white/[0.04] border-b border-white/10 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <Building2 size={16} className="text-amber-400 shrink-0" />
+                          <h3 className="text-sm font-black text-white">{group.name}</h3>
+                          <span className="px-2 py-0.5 rounded-full bg-white/10 text-[10px] font-bold text-slate-300">
+                            {group.rooms.length} Kamar
                           </span>
                         </div>
-
-                        {/* Occupied Guest Box */}
-                        {effectiveStatus === 'occupied' && activeGuest ? (
-                          <div className="mt-2 p-2 sm:p-3 rounded-xl sm:rounded-2xl bg-sky-500/10 border border-sky-500/30 space-y-1 text-[11px] sm:text-xs">
-                            <div className="flex items-center justify-between gap-1">
-                              <span className="font-bold text-white truncate">{activeGuest.guest_name}</span>
-                              <span className="hidden sm:inline font-mono text-[10px] text-sky-300">{activeGuest.reference}</span>
-                            </div>
-                            <p className="text-[10px] sm:text-[11px] text-slate-300 truncate">
-                              <strong className="text-amber-300">{activeGuest.duration_hours}j</strong> • Out:{' '}
-                              <strong className="text-white">{activeGuest.check_out_at ? activeGuest.check_out_at.slice(11, 16) : '-'}</strong>
-                            </p>
-                            <div className="flex items-center justify-between pt-0.5">
-                              <span className="font-bold text-amber-300 text-[10px] sm:text-xs">{formatRp(activeGuest.amount)}</span>
-                              <span
-                                className={`text-[9px] sm:text-[10px] font-black px-1.5 py-0.5 rounded-full ${
-                                  activeGuest.payment_status === 'paid'
-                                    ? 'bg-emerald-500/20 text-emerald-300'
-                                    : 'bg-rose-500/20 text-rose-300'
-                                }`}
-                              >
-                                {activeGuest.payment_status === 'paid' ? 'LUNAS' : 'UNPAID'}
-                              </span>
-                            </div>
-                          </div>
-                        ) : (() => {
-                          const nowDate = todayStr();
-                          const nowTime = currentTimeStr();
-                          const p3 = resolveDynamicTransitPrice(room, 3, nowDate, nowTime, pricingRules);
-                          const p6 = resolveDynamicTransitPrice(room, 6, nowDate, nowTime, pricingRules);
-                          const p12 = resolveDynamicTransitPrice(room, 12, nowDate, nowTime, pricingRules);
-                          const p24 = resolveDynamicTransitPrice(room, 24, nowDate, nowTime, pricingRules);
-                          const activeRuleLabel = p3.appliedRuleName || p6.appliedRuleName || p12.appliedRuleName || p24.appliedRuleName;
-                          return (
-                            <div className="mt-2 space-y-1">
-                              {activeRuleLabel && (
-                                <span className="inline-block px-1.5 py-0.5 rounded-md bg-purple-500/20 border border-purple-500/30 text-purple-300 text-[9px] font-bold truncate max-w-full">
-                                  ⚡ {activeRuleLabel}
-                                </span>
-                              )}
-                              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1 text-center text-[10px]">
-                                <div className="p-1 sm:p-1.5 rounded-lg sm:rounded-xl bg-white/[0.04]">
-                                  <span className="text-slate-400 block text-[9px]">3h</span>
-                                  <strong className="text-amber-300">{Math.round(p3.price / 1000)}k</strong>
-                                </div>
-                                <div className="p-1 sm:p-1.5 rounded-lg sm:rounded-xl bg-white/[0.04]">
-                                  <span className="text-slate-400 block text-[9px]">6h</span>
-                                  <strong className="text-amber-300">{Math.round(p6.price / 1000)}k</strong>
-                                </div>
-                                <div className="p-1 sm:p-1.5 rounded-lg sm:rounded-xl bg-white/[0.04]">
-                                  <span className="text-slate-400 block text-[9px]">12h</span>
-                                  <strong className="text-amber-300">{Math.round(p12.price / 1000)}k</strong>
-                                </div>
-                                <div className="p-1 sm:p-1.5 rounded-lg sm:rounded-xl bg-white/[0.04]">
-                                  <span className="text-slate-400 block text-[9px]">24h</span>
-                                  <strong className="text-amber-300">{Math.round(p24.price / 1000)}k</strong>
-                                </div>
-                              </div>
-                            </div>
-                          );
-                        })()}
+                        <div className="flex items-center gap-1.5 text-[10px] font-bold">
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
+                            Ready: {gReady}
+                          </span>
+                          <span className="px-2 py-0.5 rounded-full bg-sky-500/15 text-sky-300 border border-sky-500/30">
+                            In-House: {gOccupied}
+                          </span>
+                          {gDirty > 0 && (
+                            <span className="px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/30">
+                              Dirty: {gDirty}
+                            </span>
+                          )}
+                        </div>
                       </div>
 
-                      {/* Room Front Office Actions */}
-                      <div className="pt-2.5 border-t border-white/10 space-y-1.5">
-                        {effectiveStatus === 'available' && (
-                          <div className="grid grid-cols-2 gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => openWalkInModal(room.id)}
-                              className="col-span-2 py-2 px-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-[11px] sm:text-xs flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition-all"
-                            >
-                              <LogIn size={13} />
-                              <span>Walk-In Check-In</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleChangeRoomStatus(room, 'dirty')}
-                              className="py-1.5 px-2 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-300 hover:bg-amber-500/25 text-[10px] sm:text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer active:scale-95 transition-all"
-                              title="Tandai Perlu Dibersihkan"
-                            >
-                              <SprayCan size={12} />
-                              <span>Bersihkan</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleChangeRoomStatus(room, 'maintenance')}
-                              className="py-1.5 px-2 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 hover:bg-rose-500/25 text-[10px] sm:text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer active:scale-95 transition-all"
-                              title="Maintenance / OOO"
-                            >
-                              <Wrench size={12} />
-                              <span>Maintenance</span>
-                            </button>
-                          </div>
-                        )}
+                      {/* Branch Rooms Table */}
+                      <div className="overflow-x-auto">
+                        <table className="w-full text-left border-collapse min-w-[760px]">
+                          <thead>
+                            <tr className="border-b border-white/10 text-[10px] uppercase tracking-wider text-slate-400 bg-black/20">
+                              <th className="py-2.5 px-3.5 font-bold">Kamar</th>
+                              <th className="py-2.5 px-2.5 font-bold">Status</th>
+                              <th className="py-2.5 px-3 font-bold">Tamu Aktif / Tarif Live (3h • 6h • 12h • 24h)</th>
+                              <th className="py-2.5 px-3.5 font-bold text-right">Aksi Front Office</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-white/[0.06] text-xs">
+                            {group.rooms.map((room) => {
+                              const activeGuest = activeBookingByRoomId.get(room.id);
+                              const effectiveStatus: RoomHousekeepingStatus = activeGuest
+                                ? 'occupied'
+                                : (room.room_status || (room.is_available ? 'available' : 'maintenance'));
+                              const meta = ROOM_STATUS_META[effectiveStatus];
+                              const roomOrdersCount = bookings.filter(
+                                (b) => b.room_id === room.id || b.room_name === room.name
+                              ).length;
 
-                        {effectiveStatus === 'occupied' && activeGuest && (
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => handleBookingUpdate(activeGuest, { status: 'checked_out' })}
-                              className="flex-1 py-2 px-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-[11px] sm:text-xs cursor-pointer"
-                            >
-                              Check-Out
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleBookingUpdate(activeGuest, { extend_hours: 3 })}
-                              className="px-2 py-2 rounded-xl bg-sky-500/20 border border-sky-500/40 text-sky-300 text-[11px] font-bold flex items-center gap-1 cursor-pointer hover:bg-sky-500/30"
-                              title="Perpanjang +3 Jam"
-                            >
-                              <PlusCircle size={12} />
-                              <span>+3h</span>
-                            </button>
-                            {activeGuest.payment_status !== 'paid' && (
-                              <button
-                                type="button"
-                                onClick={() => handleBookingUpdate(activeGuest, { payment_status: 'paid' })}
-                                className="px-2 py-2 rounded-xl bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[11px] font-bold cursor-pointer"
-                              >
-                                Lunas
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => setReceiptBooking(activeGuest)}
-                              className="p-2 rounded-xl bg-white/10 text-slate-200 hover:text-white cursor-pointer"
-                              title="Lihat Struk"
-                            >
-                              <Receipt size={13} />
-                            </button>
-                          </div>
-                        )}
+                              const p3 = resolveDynamicTransitPrice(room, 3, nowDate, nowTime, pricingRules);
+                              const p6 = resolveDynamicTransitPrice(room, 6, nowDate, nowTime, pricingRules);
+                              const p12 = resolveDynamicTransitPrice(room, 12, nowDate, nowTime, pricingRules);
+                              const p24 = resolveDynamicTransitPrice(room, 24, nowDate, nowTime, pricingRules);
+                              const activeRuleLabel =
+                                p3.appliedRuleName || p6.appliedRuleName || p12.appliedRuleName || p24.appliedRuleName;
 
-                        {effectiveStatus === 'occupied' && !activeGuest && (
-                          <button
-                            type="button"
-                            onClick={() => handleChangeRoomStatus(room, 'dirty')}
-                            className="w-full py-2 rounded-xl bg-amber-400 text-slate-950 font-black text-[11px] sm:text-xs cursor-pointer"
-                          >
-                            Kosongkan → Bersihkan
-                          </button>
-                        )}
+                              return (
+                                <tr
+                                  key={room.id}
+                                  className={`transition-colors ${
+                                    effectiveStatus === 'occupied'
+                                      ? 'bg-sky-500/[0.05]'
+                                      : effectiveStatus === 'dirty'
+                                      ? 'bg-amber-500/[0.04]'
+                                      : 'hover:bg-white/[0.02]'
+                                  }`}
+                                >
+                                  <td className="py-2.5 px-3.5">
+                                    <div className="flex items-center gap-2">
+                                      <span className="font-mono text-[11px] font-black px-2 py-0.5 rounded-lg bg-white/10 text-amber-300 shrink-0">
+                                        {room.room_code || `TR-${String(room.id).padStart(3, '0')}`}
+                                      </span>
+                                      <div className="min-w-0">
+                                        <p className="font-bold text-white truncate max-w-[180px]">{room.name}</p>
+                                        <p className="text-[10px] text-slate-400 truncate max-w-[180px]">{room.room_type}</p>
+                                      </div>
+                                    </div>
+                                  </td>
 
-                        {effectiveStatus === 'dirty' && (
-                          <div className="grid grid-cols-2 gap-1.5">
-                            <button
-                              type="button"
-                              onClick={() => handleChangeRoomStatus(room, 'available')}
-                              className="col-span-2 py-2 px-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-[11px] sm:text-xs flex items-center justify-center gap-1.5 cursor-pointer"
-                            >
-                              <CheckCircle2 size={13} />
-                              <span>Selesai Bersihkan</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleChangeRoomStatus(room, 'maintenance')}
-                              className="col-span-2 py-1.5 px-2 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-[10px] sm:text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer"
-                            >
-                              <Wrench size={12} />
-                              <span>Maintenance</span>
-                            </button>
-                          </div>
-                        )}
+                                  <td className="py-2.5 px-2.5">
+                                    <span
+                                      className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full border text-[10px] font-black whitespace-nowrap ${meta.badgeCls}`}
+                                    >
+                                      <span className={`w-1.5 h-1.5 rounded-full ${meta.dotCls}`} />
+                                      <span>{meta.label.split(' ')[0]}</span>
+                                    </span>
+                                  </td>
 
-                        {effectiveStatus === 'maintenance' && (
-                          <button
-                            type="button"
-                            onClick={() => handleChangeRoomStatus(room, 'available')}
-                            className="w-full py-2 rounded-xl bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 font-bold text-[11px] sm:text-xs cursor-pointer hover:bg-emerald-500/30"
-                          >
-                            Selesai Maintenance → Ready
-                          </button>
-                        )}
+                                  <td className="py-2.5 px-3">
+                                    {effectiveStatus === 'occupied' && activeGuest ? (
+                                      <div className="space-y-0.5">
+                                        <div className="flex items-center gap-2 flex-wrap">
+                                          <strong className="text-white">{activeGuest.guest_name}</strong>
+                                          <span className="font-mono text-[10px] text-sky-300">{activeGuest.reference}</span>
+                                          <span
+                                            className={`text-[9px] font-black px-1.5 py-0.5 rounded-full ${
+                                              activeGuest.payment_status === 'paid'
+                                                ? 'bg-emerald-500/20 text-emerald-300'
+                                                : 'bg-rose-500/20 text-rose-300'
+                                            }`}
+                                          >
+                                            {activeGuest.payment_status === 'paid' ? 'LUNAS' : 'UNPAID'}
+                                          </span>
+                                        </div>
+                                        <p className="text-[11px] text-slate-300">
+                                          <strong className="text-amber-300">{activeGuest.duration_hours} Jam</strong> • Out:{' '}
+                                          <strong className="text-white">{activeGuest.check_out_at || '-'}</strong> •{' '}
+                                          <strong className="text-emerald-300">{formatRp(activeGuest.amount)}</strong>
+                                        </p>
+                                      </div>
+                                    ) : (
+                                      <div className="flex items-center gap-1.5 flex-wrap">
+                                        {activeRuleLabel && (
+                                          <span className="px-1.5 py-0.5 rounded bg-purple-500/20 border border-purple-500/30 text-purple-300 text-[9px] font-bold">
+                                            ⚡ {activeRuleLabel}
+                                          </span>
+                                        )}
+                                        <span className="px-2 py-0.5 rounded-lg bg-white/[0.04] text-[10px] text-slate-300">
+                                          3h: <strong className="text-amber-300">{Math.round(p3.price / 1000)}k</strong>
+                                        </span>
+                                        <span className="px-2 py-0.5 rounded-lg bg-white/[0.04] text-[10px] text-slate-300">
+                                          6h: <strong className="text-amber-300">{Math.round(p6.price / 1000)}k</strong>
+                                        </span>
+                                        <span className="px-2 py-0.5 rounded-lg bg-white/[0.04] text-[10px] text-slate-300">
+                                          12h: <strong className="text-amber-300">{Math.round(p12.price / 1000)}k</strong>
+                                        </span>
+                                        <span className="px-2 py-0.5 rounded-lg bg-white/[0.04] text-[10px] text-slate-300">
+                                          24h: <strong className="text-amber-300">{Math.round(p24.price / 1000)}k</strong>
+                                        </span>
+                                      </div>
+                                    )}
+                                  </td>
 
-                        {/* Room Order History Button */}
-                        <button
-                          type="button"
-                          onClick={() => setHistoryRoom(room)}
-                          className="w-full py-1.5 px-2.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 text-slate-200 text-[10px] sm:text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition-all"
-                        >
-                          <History size={12} className="text-amber-300" />
-                          <span>
-                            History Pesanan ({bookings.filter((b) => b.room_id === room.id || b.room_name === room.name).length})
-                          </span>
-                        </button>
+                                  <td className="py-2.5 px-3.5 text-right">
+                                    <div className="inline-flex flex-wrap items-center justify-end gap-1.5">
+                                      {effectiveStatus === 'available' && (
+                                        <>
+                                          <button
+                                            type="button"
+                                            onClick={() => openWalkInModal(room.id)}
+                                            className="px-2.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-[11px] inline-flex items-center gap-1 cursor-pointer"
+                                          >
+                                            <LogIn size={12} />
+                                            <span>Walk-In</span>
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleChangeRoomStatus(room, 'dirty')}
+                                            className="px-2 py-1.5 rounded-lg bg-amber-500/15 border border-amber-500/30 text-amber-300 hover:bg-amber-500/25 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                                          >
+                                            <SprayCan size={12} />
+                                            <span>Bersihkan</span>
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleChangeRoomStatus(room, 'maintenance')}
+                                            className="px-2 py-1.5 rounded-lg bg-rose-500/15 border border-rose-500/30 text-rose-300 hover:bg-rose-500/25 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                                          >
+                                            <Wrench size={12} />
+                                            <span>Maint.</span>
+                                          </button>
+                                        </>
+                                      )}
+
+                                      {effectiveStatus === 'occupied' && activeGuest && (
+                                        <>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleBookingUpdate(activeGuest, { status: 'checked_out' })}
+                                            className="px-2.5 py-1.5 rounded-lg bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-[11px] cursor-pointer"
+                                          >
+                                            Check-Out
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleBookingUpdate(activeGuest, { extend_hours: 3 })}
+                                            className="px-2 py-1.5 rounded-lg bg-sky-500/20 border border-sky-500/40 text-sky-300 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                                          >
+                                            <PlusCircle size={12} />
+                                            <span>+3h</span>
+                                          </button>
+                                          {activeGuest.payment_status !== 'paid' && (
+                                            <button
+                                              type="button"
+                                              onClick={() => handleBookingUpdate(activeGuest, { payment_status: 'paid' })}
+                                              className="px-2 py-1.5 rounded-lg bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[11px] font-bold cursor-pointer"
+                                            >
+                                              Lunas
+                                            </button>
+                                          )}
+                                          <button
+                                            type="button"
+                                            onClick={() => setReceiptBooking(activeGuest)}
+                                            className="p-1.5 rounded-lg bg-white/10 text-slate-200 hover:text-white cursor-pointer"
+                                            title="Struk"
+                                          >
+                                            <Receipt size={13} />
+                                          </button>
+                                        </>
+                                      )}
+
+                                      {effectiveStatus === 'occupied' && !activeGuest && (
+                                        <button
+                                          type="button"
+                                          onClick={() => handleChangeRoomStatus(room, 'dirty')}
+                                          className="px-2.5 py-1.5 rounded-lg bg-amber-400 text-slate-950 font-black text-[11px] cursor-pointer"
+                                        >
+                                          Kosongkan → Bersihkan
+                                        </button>
+                                      )}
+
+                                      {effectiveStatus === 'dirty' && (
+                                        <>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleChangeRoomStatus(room, 'available')}
+                                            className="px-2.5 py-1.5 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-[11px] inline-flex items-center gap-1 cursor-pointer"
+                                          >
+                                            <CheckCircle2 size={12} />
+                                            <span>Selesai Bersihkan</span>
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => handleChangeRoomStatus(room, 'maintenance')}
+                                            className="px-2 py-1.5 rounded-lg bg-rose-500/15 border border-rose-500/30 text-rose-300 text-[11px] font-bold cursor-pointer"
+                                          >
+                                            Maint.
+                                          </button>
+                                        </>
+                                      )}
+
+                                      {effectiveStatus === 'maintenance' && (
+                                        <button
+                                          type="button"
+                                          onClick={() => handleChangeRoomStatus(room, 'available')}
+                                          className="px-2.5 py-1.5 rounded-lg bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 font-bold text-[11px] cursor-pointer"
+                                        >
+                                          Selesai Maint. → Ready
+                                        </button>
+                                      )}
+
+                                      <button
+                                        type="button"
+                                        onClick={() => setHistoryRoom(room)}
+                                        className="px-2 py-1.5 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-slate-200 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                                        title="History Pesanan Kamar"
+                                      >
+                                        <History size={12} className="text-amber-300" />
+                                        <span>History ({roomOrdersCount})</span>
+                                      </button>
+                                    </div>
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
                       </div>
                     </div>
                   );
