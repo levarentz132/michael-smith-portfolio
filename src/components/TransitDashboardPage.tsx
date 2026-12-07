@@ -34,6 +34,7 @@ import {
   SprayCan,
   PlusCircle,
   Receipt,
+  History,
 } from 'lucide-react';
 import {
   getTransitAdminSession,
@@ -165,7 +166,7 @@ const EMPTY_WALKIN_FORM = {
   duration_hours: 3 as 3 | 6 | 12 | 24,
   check_in_date: todayStr(),
   check_in_time: currentTimeStr(),
-  payment_method: 'cash',
+  payment_method: 'qris',
   payment_status: 'paid' as 'paid' | 'unpaid',
   status: 'checked_in' as 'pending' | 'confirmed' | 'checked_in',
   source: 'walk_in' as 'walk_in' | 'whatsapp' | 'phone',
@@ -236,6 +237,7 @@ export const TransitDashboardPage: React.FC = () => {
   const [savingAdmin, setSavingAdmin] = useState(false);
 
   const [receiptBooking, setReceiptBooking] = useState<TransitBooking | null>(null);
+  const [historyRoom, setHistoryRoom] = useState<TransitRoom | null>(null);
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -1140,13 +1142,13 @@ export const TransitDashboardPage: React.FC = () => {
                       </div>
 
                       {/* Room Front Office Actions */}
-                      <div className="pt-3 border-t border-white/10 flex flex-wrap items-center gap-1.5">
+                      <div className="pt-2.5 border-t border-white/10 space-y-1.5">
                         {effectiveStatus === 'available' && (
-                          <>
+                          <div className="grid grid-cols-2 gap-1.5">
                             <button
                               type="button"
                               onClick={() => openWalkInModal(room.id)}
-                              className="flex-1 py-2 px-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+                              className="col-span-2 py-2 px-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-[11px] sm:text-xs flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition-all"
                             >
                               <LogIn size={13} />
                               <span>Walk-In Check-In</span>
@@ -1154,45 +1156,47 @@ export const TransitDashboardPage: React.FC = () => {
                             <button
                               type="button"
                               onClick={() => handleChangeRoomStatus(room, 'dirty')}
-                              className="p-2 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-300 hover:bg-amber-500/25 cursor-pointer"
+                              className="py-1.5 px-2 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-300 hover:bg-amber-500/25 text-[10px] sm:text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer active:scale-95 transition-all"
                               title="Tandai Perlu Dibersihkan"
                             >
-                              <SprayCan size={14} />
+                              <SprayCan size={12} />
+                              <span>Bersihkan</span>
                             </button>
                             <button
                               type="button"
                               onClick={() => handleChangeRoomStatus(room, 'maintenance')}
-                              className="p-2 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 hover:bg-rose-500/25 cursor-pointer"
+                              className="py-1.5 px-2 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 hover:bg-rose-500/25 text-[10px] sm:text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer active:scale-95 transition-all"
                               title="Maintenance / OOO"
                             >
-                              <Wrench size={14} />
+                              <Wrench size={12} />
+                              <span>Maintenance</span>
                             </button>
-                          </>
+                          </div>
                         )}
 
                         {effectiveStatus === 'occupied' && activeGuest && (
-                          <>
+                          <div className="flex flex-wrap items-center gap-1.5">
                             <button
                               type="button"
                               onClick={() => handleBookingUpdate(activeGuest, { status: 'checked_out' })}
-                              className="flex-1 py-2 px-3 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-xs cursor-pointer"
+                              className="flex-1 py-2 px-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 font-black text-[11px] sm:text-xs cursor-pointer"
                             >
                               Check-Out
                             </button>
                             <button
                               type="button"
                               onClick={() => handleBookingUpdate(activeGuest, { extend_hours: 3 })}
-                              className="px-2.5 py-2 rounded-xl bg-sky-500/20 border border-sky-500/40 text-sky-300 text-xs font-bold flex items-center gap-1 cursor-pointer hover:bg-sky-500/30"
+                              className="px-2 py-2 rounded-xl bg-sky-500/20 border border-sky-500/40 text-sky-300 text-[11px] font-bold flex items-center gap-1 cursor-pointer hover:bg-sky-500/30"
                               title="Perpanjang +3 Jam"
                             >
-                              <PlusCircle size={13} />
+                              <PlusCircle size={12} />
                               <span>+3h</span>
                             </button>
                             {activeGuest.payment_status !== 'paid' && (
                               <button
                                 type="button"
                                 onClick={() => handleBookingUpdate(activeGuest, { payment_status: 'paid' })}
-                                className="px-2.5 py-2 rounded-xl bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-xs font-bold cursor-pointer"
+                                className="px-2 py-2 rounded-xl bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-[11px] font-bold cursor-pointer"
                               >
                                 Lunas
                               </button>
@@ -1203,41 +1207,63 @@ export const TransitDashboardPage: React.FC = () => {
                               className="p-2 rounded-xl bg-white/10 text-slate-200 hover:text-white cursor-pointer"
                               title="Lihat Struk"
                             >
-                              <Receipt size={14} />
+                              <Receipt size={13} />
                             </button>
-                          </>
+                          </div>
                         )}
 
                         {effectiveStatus === 'occupied' && !activeGuest && (
                           <button
                             type="button"
                             onClick={() => handleChangeRoomStatus(room, 'dirty')}
-                            className="w-full py-2 rounded-xl bg-amber-400 text-slate-950 font-black text-xs cursor-pointer"
+                            className="w-full py-2 rounded-xl bg-amber-400 text-slate-950 font-black text-[11px] sm:text-xs cursor-pointer"
                           >
-                            Kosongkan → Housekeeping
+                            Kosongkan → Bersihkan
                           </button>
                         )}
 
                         {effectiveStatus === 'dirty' && (
-                          <button
-                            type="button"
-                            onClick={() => handleChangeRoomStatus(room, 'available')}
-                            className="w-full py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5 cursor-pointer"
-                          >
-                            <CheckCircle2 size={14} />
-                            <span>Selesai Bersihkan (Ready)</span>
-                          </button>
+                          <div className="grid grid-cols-2 gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleChangeRoomStatus(room, 'available')}
+                              className="col-span-2 py-2 px-2.5 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-black text-[11px] sm:text-xs flex items-center justify-center gap-1.5 cursor-pointer"
+                            >
+                              <CheckCircle2 size={13} />
+                              <span>Selesai Bersihkan</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleChangeRoomStatus(room, 'maintenance')}
+                              className="col-span-2 py-1.5 px-2 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-[10px] sm:text-[11px] font-bold flex items-center justify-center gap-1 cursor-pointer"
+                            >
+                              <Wrench size={12} />
+                              <span>Maintenance</span>
+                            </button>
+                          </div>
                         )}
 
                         {effectiveStatus === 'maintenance' && (
                           <button
                             type="button"
                             onClick={() => handleChangeRoomStatus(room, 'available')}
-                            className="w-full py-2 rounded-xl bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 font-bold text-xs cursor-pointer hover:bg-emerald-500/30"
+                            className="w-full py-2 rounded-xl bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 font-bold text-[11px] sm:text-xs cursor-pointer hover:bg-emerald-500/30"
                           >
                             Selesai Maintenance → Ready
                           </button>
                         )}
+
+                        {/* Room Order History Button */}
+                        <button
+                          type="button"
+                          onClick={() => setHistoryRoom(room)}
+                          className="w-full py-1.5 px-2.5 rounded-xl bg-white/[0.05] hover:bg-white/[0.1] border border-white/10 text-slate-200 text-[10px] sm:text-[11px] font-bold flex items-center justify-center gap-1.5 cursor-pointer active:scale-95 transition-all"
+                        >
+                          <History size={12} className="text-amber-300" />
+                          <span>
+                            History Pesanan ({bookings.filter((b) => b.room_id === room.id || b.room_name === room.name).length})
+                          </span>
+                        </button>
                       </div>
                     </div>
                   );
@@ -2127,8 +2153,8 @@ export const TransitDashboardPage: React.FC = () => {
                       onChange={(e) => setWalkInForm({ ...walkInForm, payment_method: e.target.value })}
                       className="w-full px-2.5 py-2 rounded-xl bg-white/[0.06] border border-white/10 text-white"
                     >
+                      <option value="qris" className="bg-[#0e1424]">QRIS (Default)</option>
                       <option value="cash" className="bg-[#0e1424]">Cash / Tunai</option>
-                      <option value="qris" className="bg-[#0e1424]">QRIS</option>
                       <option value="transfer" className="bg-[#0e1424]">Transfer Bank</option>
                       <option value="whatsapp" className="bg-[#0e1424]">WhatsApp</option>
                     </select>
@@ -2540,6 +2566,121 @@ export const TransitDashboardPage: React.FC = () => {
             </motion.div>
           </div>
         )}
+      </AnimatePresence>
+
+      {/* ==================== MODAL: ROOM ORDER HISTORY ==================== */}
+      <AnimatePresence>
+        {historyRoom && (() => {
+          const roomOrders = bookings.filter(
+            (b) => b.room_id === historyRoom.id || b.room_name === historyRoom.name
+          );
+          const roomPaidRevenue = roomOrders
+            .filter((b) => b.payment_status === 'paid')
+            .reduce((sum, b) => sum + Number(b.amount || 0), 0);
+
+          return (
+            <div className="fixed inset-0 z-[88] flex items-end sm:items-center justify-center bg-black/80 backdrop-blur-sm p-0 sm:p-4">
+              <motion.div
+                initial={{ opacity: 0, y: 30, scale: 0.98 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                exit={{ opacity: 0, y: 20, scale: 0.98 }}
+                className="w-full max-w-2xl max-h-[90vh] flex flex-col bg-[#0e1424] border border-white/15 rounded-t-3xl sm:rounded-3xl p-5 shadow-2xl"
+              >
+                <div className="flex items-center justify-between pb-3 border-b border-white/10 mb-3 shrink-0">
+                  <div className="min-w-0">
+                    <h2 className="text-sm sm:text-base font-bold text-white flex items-center gap-2 truncate">
+                      <History size={17} className="text-amber-400 shrink-0" />
+                      <span>History Pesanan — {historyRoom.room_code || `TR-${historyRoom.id}`}</span>
+                    </h2>
+                    <p className="text-[11px] text-slate-400 truncate">{historyRoom.name}</p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setHistoryRoom(null)}
+                    className="w-8 h-8 rounded-full bg-white/10 text-slate-300 hover:text-white flex items-center justify-center cursor-pointer shrink-0"
+                  >
+                    <X size={16} />
+                  </button>
+                </div>
+
+                {/* Room History Summary */}
+                <div className="grid grid-cols-2 gap-2.5 mb-4 shrink-0">
+                  <div className="p-3 rounded-2xl bg-white/[0.04] border border-white/10">
+                    <span className="text-[10px] text-slate-400 block">Total Pesanan Kamar Ini</span>
+                    <strong className="text-base font-black text-white">{roomOrders.length} Pesanan</strong>
+                  </div>
+                  <div className="p-3 rounded-2xl bg-white/[0.04] border border-white/10">
+                    <span className="text-[10px] text-slate-400 block">Total Pendapatan (Lunas)</span>
+                    <strong className="text-base font-black text-emerald-400">{formatRp(roomPaidRevenue)}</strong>
+                  </div>
+                </div>
+
+                {/* Orders List */}
+                <div className="overflow-y-auto space-y-2.5 pr-1 flex-1">
+                  {roomOrders.length === 0 ? (
+                    <div className="py-12 text-center bg-white/[0.02] border border-white/5 rounded-2xl">
+                      <History size={28} className="text-slate-600 mx-auto mb-2" />
+                      <p className="text-xs font-bold text-slate-400">Belum ada riwayat pesanan di kamar ini.</p>
+                    </div>
+                  ) : (
+                    roomOrders.map((b) => {
+                      const stMeta = STATUS_META[b.status] || STATUS_META.pending;
+                      return (
+                        <div
+                          key={b.id}
+                          className="p-3.5 rounded-2xl bg-white/[0.04] border border-white/10 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs"
+                        >
+                          <div className="space-y-1 min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-mono text-[10px] font-bold px-2 py-0.5 rounded bg-white/10 text-amber-300">
+                                {b.reference}
+                              </span>
+                              <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${stMeta.cls}`}>
+                                {stMeta.label}
+                              </span>
+                              <span
+                                className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                                  b.payment_status === 'paid'
+                                    ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                                    : 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+                                }`}
+                              >
+                                {b.payment_status === 'paid' ? 'LUNAS' : 'UNPAID'} ({String(b.payment_method || '').toUpperCase()})
+                              </span>
+                            </div>
+                            <p className="font-bold text-white">
+                              {b.guest_name} <span className="font-normal text-slate-400">• {b.guest_phone}</span>
+                            </p>
+                            <p className="text-[11px] text-slate-300">
+                              Paket <strong className="text-amber-300">{b.duration_hours} Jam</strong> • In:{' '}
+                              <strong>{b.check_in_date} {b.check_in_time}</strong>
+                              {b.check_out_at ? ` → Out: ${b.check_out_at}` : ''}
+                            </p>
+                            {b.handled_by && (
+                              <p className="text-[10px] text-slate-500">Petugas: {b.handled_by}</p>
+                            )}
+                          </div>
+
+                          <div className="flex sm:flex-col items-center sm:items-end justify-between gap-2 shrink-0 pt-2 sm:pt-0 border-t sm:border-t-0 border-white/10">
+                            <strong className="text-sm font-black text-amber-400">{formatRp(b.amount)}</strong>
+                            <button
+                              type="button"
+                              onClick={() => setReceiptBooking(b)}
+                              className="px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-[11px] font-bold text-white flex items-center gap-1 cursor-pointer"
+                            >
+                              <Receipt size={12} />
+                              <span>Struk</span>
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </motion.div>
+            </div>
+          );
+        })()}
       </AnimatePresence>
 
       {/* ==================== MODAL: FRONT OFFICE RECEIPT / STRUK ==================== */}
