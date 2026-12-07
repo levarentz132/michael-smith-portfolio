@@ -2,6 +2,25 @@ import { Capacitor } from '@capacitor/core';
 
 export type RoomHousekeepingStatus = 'available' | 'occupied' | 'dirty' | 'maintenance';
 
+export interface TransitPricingRule {
+  id: number;
+  name: string;
+  branch_id?: number | null;
+  branch_name?: string | null;
+  room_id?: number | null;
+  room_name?: string | null;
+  room_code?: string | null;
+  day_type: 'all' | 'weekday' | 'weekend';
+  start_time: string;
+  end_time: string;
+  price_3h?: number | null;
+  price_6h?: number | null;
+  price_12h?: number | null;
+  price_24h?: number | null;
+  priority: number;
+  is_active: boolean;
+}
+
 export interface TransitBranch {
   id: number;
   name: string;
@@ -461,6 +480,121 @@ export async function deleteTransitAdminUser(token: string, userId: number): Pro
     headers: adminHeaders(token),
   });
   await parseJsonOrThrow(res, 'Gagal menghapus user admin.');
+}
+
+// --- Pricing Rules (Time-of-day / Weekday / Weekend) ---
+export async function fetchTransitPricingRules(
+  token: string,
+  branchId?: number | string | null
+): Promise<TransitPricingRule[]> {
+  const qs = branchId && branchId !== 'all' ? `?branch_id=${branchId}` : '';
+  const res = await fetch(`${TRANSIT_API_ORIGIN}/api/transit/admin/pricing-rules${qs}`, {
+    headers: adminHeaders(token),
+  });
+  return parseJsonOrThrow<TransitPricingRule[]>(res, 'Gagal memuat aturan harga dinamis.');
+}
+
+export async function createTransitPricingRule(
+  token: string,
+  payload: Partial<TransitPricingRule>
+): Promise<TransitPricingRule> {
+  const res = await fetch(`${TRANSIT_API_ORIGIN}/api/transit/admin/pricing-rules`, {
+    method: 'POST',
+    headers: adminHeaders(token),
+    body: JSON.stringify(payload),
+  });
+  return parseJsonOrThrow<TransitPricingRule>(res, 'Gagal menambahkan aturan harga.');
+}
+
+export async function updateTransitPricingRule(
+  token: string,
+  ruleId: number,
+  payload: Partial<TransitPricingRule>
+): Promise<TransitPricingRule> {
+  const res = await fetch(`${TRANSIT_API_ORIGIN}/api/transit/admin/pricing-rules/${ruleId}`, {
+    method: 'PUT',
+    headers: adminHeaders(token),
+    body: JSON.stringify(payload),
+  });
+  return parseJsonOrThrow<TransitPricingRule>(res, 'Gagal memperbarui aturan harga.');
+}
+
+export async function deleteTransitPricingRule(token: string, ruleId: number): Promise<void> {
+  const res = await fetch(`${TRANSIT_API_ORIGIN}/api/transit/admin/pricing-rules/${ruleId}`, {
+    method: 'DELETE',
+    headers: adminHeaders(token),
+  });
+  await parseJsonOrThrow(res, 'Gagal menghapus aturan harga.');
+}
+
+function toMinutes(t: string): number {
+  const [h, m] = String(t || '00:00').split(':');
+  return (parseInt(h, 10) || 0) * 60 + (parseInt(m, 10) || 0);
+}
+
+function matchesTimeWindow(timeStr: string, startStr: string, endStr: string): boolean {
+  const cur = toMinutes(timeStr);
+  const start = toMinutes(startStr || '00:00');
+  const end = toMinutes(endStr || '23:59');
+  if (start <= end) return cur >= start && cur <= end;
+  return cur >= start || cur <= end;
+}
+
+export function resolveDynamicTransitPrice(
+  room: TransitRoom,
+  durationHours: 3 | 6 | 12 | 24,
+  checkInDate: string,
+  checkInTime: string,
+  rules: TransitPricingRule[]
+): { price: number; appliedRuleName: string | null } {
+  const baseMap: Record<number, number> = {
+    3: Number(room.price_3h || 0),
+    6: Number(room.price_6h || 0),
+    12: Number(room.price_12h || 0),
+    24: Number(room.price_24h || 0),
+  };
+  let finalPrice = baseMap[durationHours] || 0;
+  let appliedRuleName: string | null = null;
+
+  if (!Array.isArray(rules) || rules.length === 0) {
+    return { price: finalPrice, appliedRuleName };
+  }
+
+  let dayOfWeek = new Date().getDay();
+  if (checkInDate) {
+    const dt = new Date(`${checkInDate}T12:00:00`);
+    if (!isNaN(dt.getTime())) dayOfWeek = dt.getDay();
+  }
+  const isWeekend = dayOfWeek === 0 || dayOfWeek === 6;
+  const timeVal = checkInTime || '12:00';
+  const durField = `price_${durationHours}h` as 'price_3h' | 'price_6h' | 'price_12h' | 'price_24h';
+
+  const matched = rules
+    .filter((r) => {
+      if (!r.is_active) return false;
+      const overrideVal = Number(r[durField] || 0);
+      if (overrideVal <= 0) return false;
+      if (r.room_id && Number(r.room_id) !== Number(room.id)) return false;
+      if (r.branch_id && Number(r.branch_id) !== Number(room.branch_id)) return false;
+      if (r.day_type === 'weekend' && !isWeekend) return false;
+      if (r.day_type === 'weekday' && isWeekend) return false;
+      if (!matchesTimeWindow(timeVal, r.start_time, r.end_time)) return false;
+      return true;
+    })
+    .sort((a, b) => {
+      const pDiff = Number(b.priority || 0) - Number(a.priority || 0);
+      if (pDiff !== 0) return pDiff;
+      const aSpec = (a.room_id ? 2 : 0) + (a.branch_id ? 1 : 0);
+      const bSpec = (b.room_id ? 2 : 0) + (b.branch_id ? 1 : 0);
+      return bSpec - aSpec;
+    });
+
+  if (matched.length > 0) {
+    finalPrice = Number(matched[0][durField]);
+    appliedRuleName = matched[0].name;
+  }
+
+  return { price: finalPrice, appliedRuleName };
 }
 
 export function isTransitDashboardSubdomain(): boolean {

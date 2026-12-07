@@ -60,6 +60,11 @@ import {
   fetchTransitBranches,
   createTransitBranch,
   deleteTransitBranch,
+  fetchTransitPricingRules,
+  createTransitPricingRule,
+  updateTransitPricingRule,
+  deleteTransitPricingRule,
+  resolveDynamicTransitPrice,
   type TransitAdminSession,
   type TransitRoom,
   type TransitBooking,
@@ -67,6 +72,7 @@ import {
   type TransitReportData,
   type TransitAdminUser,
   type TransitBranch,
+  type TransitPricingRule,
   type RoomHousekeepingStatus,
 } from '../transitApi';
 
@@ -183,6 +189,21 @@ const EMPTY_ADMIN_FORM = {
   is_active: true,
 };
 
+const EMPTY_PRICING_FORM = {
+  name: '',
+  branch_id: '' as string | number,
+  room_id: '' as string | number,
+  day_type: 'all' as 'all' | 'weekday' | 'weekend',
+  start_time: '18:00',
+  end_time: '06:00',
+  price_3h: '' as string | number,
+  price_6h: '' as string | number,
+  price_12h: '' as string | number,
+  price_24h: '' as string | number,
+  priority: 10,
+  is_active: true,
+};
+
 export const TransitDashboardPage: React.FC = () => {
   const [adminSession, setAdminSession] = useState<TransitAdminSession | null>(() =>
     getTransitAdminSession()
@@ -202,6 +223,11 @@ export const TransitDashboardPage: React.FC = () => {
   const [bookings, setBookings] = useState<TransitBooking[]>([]);
   const [adminUsers, setAdminUsers] = useState<TransitAdminUser[]>([]);
   const [branches, setBranches] = useState<TransitBranch[]>([]);
+  const [pricingRules, setPricingRules] = useState<TransitPricingRule[]>([]);
+  const [pricingModalOpen, setPricingModalOpen] = useState(false);
+  const [editingRule, setEditingRule] = useState<TransitPricingRule | null>(null);
+  const [pricingForm, setPricingForm] = useState(EMPTY_PRICING_FORM);
+  const [savingRule, setSavingRule] = useState(false);
   const [selectedBranchFilter, setSelectedBranchFilter] = useState<string>('all');
   const [newBranchName, setNewBranchName] = useState('');
   const [newBranchCity, setNewBranchCity] = useState('Jakarta Barat');
@@ -249,6 +275,10 @@ export const TransitDashboardPage: React.FC = () => {
     setAdminSession(null);
   };
 
+  const isManager = adminSession
+    ? ['owner', 'admin'].includes(String(adminSession.admin.role || '').toLowerCase())
+    : false;
+
   const effectiveBranchFilter = adminSession?.admin.branch_id
     ? String(adminSession.admin.branch_id)
     : selectedBranchFilter;
@@ -268,13 +298,16 @@ export const TransitDashboardPage: React.FC = () => {
           search: searchQuery,
           branch_id: branchParam,
         }),
-        fetchTransitAdminUsers(adminSession.token),
-        fetchTransitReports(adminSession.token, {
-          start_date: reportStart || undefined,
-          end_date: reportEnd || undefined,
-          branch_id: branchParam,
-        }),
+        isManager ? fetchTransitAdminUsers(adminSession.token) : Promise.resolve([]),
+        isManager
+          ? fetchTransitReports(adminSession.token, {
+              start_date: reportStart || undefined,
+              end_date: reportEnd || undefined,
+              branch_id: branchParam,
+            })
+          : Promise.resolve(null),
         fetchTransitBranches(adminSession.token),
+        fetchTransitPricingRules(adminSession.token, branchParam),
       ]);
 
       const authError = results.find(
@@ -291,8 +324,9 @@ export const TransitDashboardPage: React.FC = () => {
       if (results[1].status === 'fulfilled') setRooms(results[1].value);
       if (results[2].status === 'fulfilled') setBookings(results[2].value);
       if (results[3].status === 'fulfilled') setAdminUsers(results[3].value);
-      if (results[4].status === 'fulfilled') setReportData(results[4].value);
+      if (results[4].status === 'fulfilled' && results[4].value) setReportData(results[4].value);
       if (results[5].status === 'fulfilled') setBranches(results[5].value);
+      if (results[6].status === 'fulfilled') setPricingRules(results[6].value);
 
       const firstErr = results.find((r): r is PromiseRejectedResult => r.status === 'rejected');
       if (firstErr) {
@@ -301,7 +335,7 @@ export const TransitDashboardPage: React.FC = () => {
     } finally {
       setLoadingData(false);
     }
-  }, [adminSession?.token, effectiveBranchFilter, statusFilter, paymentFilter, durationFilter, searchQuery, reportStart, reportEnd]);
+  }, [adminSession?.token, isManager, effectiveBranchFilter, statusFilter, paymentFilter, durationFilter, searchQuery, reportStart, reportEnd]);
 
   useEffect(() => {
     if (adminSession?.token) {
@@ -595,6 +629,93 @@ export const TransitDashboardPage: React.FC = () => {
     }
   };
 
+  // --- Dynamic Pricing Rules Handlers ---
+  const openCreatePricingRule = () => {
+    setEditingRule(null);
+    setPricingForm({
+      ...EMPTY_PRICING_FORM,
+      branch_id: adminSession?.admin.branch_id || (selectedBranchFilter !== 'all' ? selectedBranchFilter : ''),
+    });
+    setPricingModalOpen(true);
+  };
+
+  const openEditPricingRule = (rule: TransitPricingRule) => {
+    setEditingRule(rule);
+    setPricingForm({
+      name: rule.name,
+      branch_id: rule.branch_id || '',
+      room_id: rule.room_id || '',
+      day_type: rule.day_type || 'all',
+      start_time: rule.start_time || '00:00',
+      end_time: rule.end_time || '23:59',
+      price_3h: rule.price_3h || '',
+      price_6h: rule.price_6h || '',
+      price_12h: rule.price_12h || '',
+      price_24h: rule.price_24h || '',
+      priority: rule.priority || 10,
+      is_active: rule.is_active,
+    });
+    setPricingModalOpen(true);
+  };
+
+  const handleSavePricingRule = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adminSession?.token) return;
+    setSavingRule(true);
+    try {
+      const payload = {
+        name: pricingForm.name.trim(),
+        branch_id: pricingForm.branch_id ? Number(pricingForm.branch_id) : null,
+        room_id: pricingForm.room_id ? Number(pricingForm.room_id) : null,
+        day_type: pricingForm.day_type,
+        start_time: pricingForm.start_time,
+        end_time: pricingForm.end_time,
+        price_3h: pricingForm.price_3h ? Number(pricingForm.price_3h) : null,
+        price_6h: pricingForm.price_6h ? Number(pricingForm.price_6h) : null,
+        price_12h: pricingForm.price_12h ? Number(pricingForm.price_12h) : null,
+        price_24h: pricingForm.price_24h ? Number(pricingForm.price_24h) : null,
+        priority: Number(pricingForm.priority || 10),
+        is_active: pricingForm.is_active,
+      };
+      if (editingRule) {
+        await updateTransitPricingRule(adminSession.token, editingRule.id, payload);
+        showToast('Aturan harga diperbarui.');
+      } else {
+        await createTransitPricingRule(adminSession.token, payload);
+        showToast('Aturan harga baru ditambahkan.');
+      }
+      setPricingModalOpen(false);
+      await loadAllData();
+    } catch (err: any) {
+      showToast(err.message || 'Gagal menyimpan aturan harga.');
+    } finally {
+      setSavingRule(false);
+    }
+  };
+
+  const handleTogglePricingRule = async (rule: TransitPricingRule) => {
+    if (!adminSession?.token) return;
+    try {
+      await updateTransitPricingRule(adminSession.token, rule.id, { is_active: !rule.is_active });
+      showToast(`Aturan "${rule.name}" ${!rule.is_active ? 'diaktifkan' : 'dinonaktifkan'}.`);
+      await loadAllData();
+    } catch (err: any) {
+      showToast(err.message || 'Gagal mengubah status aturan harga.');
+    }
+  };
+
+  const handleDeletePricingRule = async (rule: TransitPricingRule) => {
+    if (!adminSession?.token) return;
+    if (!confirm(`Hapus aturan harga "${rule.name}"?`)) return;
+    try {
+      await deleteTransitPricingRule(adminSession.token, rule.id);
+      showToast('Aturan harga dihapus.');
+      await loadAllData();
+    } catch (err: any) {
+      showToast(err.message || 'Gagal menghapus aturan harga.');
+    }
+  };
+
   const handleSaveAdminUser = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!adminSession?.token) return;
@@ -798,24 +919,26 @@ export const TransitDashboardPage: React.FC = () => {
     );
   }
 
-  const navItems: Array<{ id: DashboardTab; label: string; shortLabel: string; icon: React.ComponentType<any>; badge?: number }> = [
+  const allNavItems: Array<{ id: DashboardTab; label: string; shortLabel: string; icon: React.ComponentType<any>; badge?: number; managerOnly?: boolean }> = [
     { id: 'front_office', label: 'Front Office', shortLabel: 'Front', icon: LayoutGrid, badge: roomStatusCounts.occupied || undefined },
     { id: 'reservations', label: 'Booking & Reservasi', shortLabel: 'Booking', icon: CalendarCheck, badge: stats?.pending_bookings || undefined },
-    { id: 'rooms', label: 'Room Management', shortLabel: 'Rooms', icon: Building2, badge: rooms.length || undefined },
-    { id: 'reports', label: 'Reports', shortLabel: 'Reports', icon: BarChart3 },
-    { id: 'admins', label: 'Admin Users', shortLabel: 'Admins', icon: Users, badge: adminUsers.length || undefined },
+    { id: 'rooms', label: 'Room Management', shortLabel: 'Rooms', icon: Building2, badge: rooms.length || undefined, managerOnly: true },
+    { id: 'reports', label: 'Reports', shortLabel: 'Reports', icon: BarChart3, managerOnly: true },
+    { id: 'admins', label: 'Admin Users', shortLabel: 'Admins', icon: Users, badge: adminUsers.length || undefined, managerOnly: true },
   ];
+  const navItems = isManager ? allNavItems : allNavItems.filter((n) => !n.managerOnly);
 
   const selectedWalkInRoom = rooms.find((r) => r.id === Number(walkInForm.room_id));
-  const walkInPrice = selectedWalkInRoom
-    ? walkInForm.duration_hours === 3
-      ? selectedWalkInRoom.price_3h
-      : walkInForm.duration_hours === 6
-      ? selectedWalkInRoom.price_6h
-      : walkInForm.duration_hours === 12
-      ? selectedWalkInRoom.price_12h
-      : selectedWalkInRoom.price_24h
-    : 0;
+  const walkInPriceResult = selectedWalkInRoom
+    ? resolveDynamicTransitPrice(
+        selectedWalkInRoom,
+        walkInForm.duration_hours,
+        walkInForm.check_in_date,
+        walkInForm.check_in_time,
+        pricingRules
+      )
+    : { price: 0, appliedRuleName: null };
+  const walkInPrice = walkInPriceResult.price;
 
   return (
     <div className="min-h-screen bg-[#070a12] text-white flex flex-col lg:flex-row">
@@ -973,19 +1096,21 @@ export const TransitDashboardPage: React.FC = () => {
 
         <main className="p-3 sm:p-6 pb-24 lg:pb-10 space-y-4 sm:space-y-6 max-w-7xl w-full mx-auto">
           {/* TOP KPI SUMMARY STRIP */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-            <div className="bg-[#0e1424] border border-white/10 rounded-2xl p-4">
-              <div className="flex items-center justify-between text-slate-400 text-[11px] mb-1.5">
-                <span>Pendapatan Lunas</span>
-                <DollarSign size={14} className="text-emerald-400" />
+          <div className={`grid gap-3 ${isManager ? 'grid-cols-2 lg:grid-cols-4' : 'grid-cols-2'}`}>
+            {isManager && (
+              <div className="bg-[#0e1424] border border-white/10 rounded-2xl p-4">
+                <div className="flex items-center justify-between text-slate-400 text-[11px] mb-1.5">
+                  <span>Pendapatan Lunas</span>
+                  <DollarSign size={14} className="text-emerald-400" />
+                </div>
+                <p className="text-base sm:text-xl font-black text-emerald-400">
+                  {formatRp(stats?.total_revenue)}
+                </p>
+                <p className="text-[10px] text-slate-400 mt-1">
+                  Hari ini: <strong className="text-slate-200">{formatRp(stats?.today_revenue)}</strong>
+                </p>
               </div>
-              <p className="text-base sm:text-xl font-black text-emerald-400">
-                {formatRp(stats?.total_revenue)}
-              </p>
-              <p className="text-[10px] text-slate-400 mt-1">
-                Hari ini: <strong className="text-slate-200">{formatRp(stats?.today_revenue)}</strong>
-              </p>
-            </div>
+            )}
 
             <div className="bg-[#0e1424] border border-white/10 rounded-2xl p-4">
               <div className="flex items-center justify-between text-slate-400 text-[11px] mb-1.5">
@@ -1015,23 +1140,25 @@ export const TransitDashboardPage: React.FC = () => {
               </p>
             </div>
 
-            <div className="bg-[#0e1424] border border-white/10 rounded-2xl p-4">
-              <div className="flex items-center justify-between text-slate-400 text-[11px] mb-1.5">
-                <span>Admin Transit Aktif</span>
-                <Users size={14} className="text-purple-400" />
+            {isManager && (
+              <div className="bg-[#0e1424] border border-white/10 rounded-2xl p-4">
+                <div className="flex items-center justify-between text-slate-400 text-[11px] mb-1.5">
+                  <span>Admin Transit Aktif</span>
+                  <Users size={14} className="text-purple-400" />
+                </div>
+                <p className="text-base sm:text-xl font-black text-white">
+                  {adminUsers.filter((u) => u.is_active).length}{' '}
+                  <span className="text-xs font-normal text-slate-400">/ {adminUsers.length} Staff</span>
+                </p>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('admins')}
+                  className="text-[10px] text-amber-400 hover:text-amber-300 font-bold mt-1 cursor-pointer"
+                >
+                  Kelola User Admin →
+                </button>
               </div>
-              <p className="text-base sm:text-xl font-black text-white">
-                {adminUsers.filter((u) => u.is_active).length}{' '}
-                <span className="text-xs font-normal text-slate-400">/ {adminUsers.length} Staff</span>
-              </p>
-              <button
-                type="button"
-                onClick={() => setActiveTab('admins')}
-                className="text-[10px] text-amber-400 hover:text-amber-300 font-bold mt-1 cursor-pointer"
-              >
-                Kelola User Admin →
-              </button>
-            </div>
+            )}
           </div>
 
           {/* ==================== TAB 1: FRONT OFFICE (LIVE ROOM RACK) ==================== */}
@@ -1119,26 +1246,42 @@ export const TransitDashboardPage: React.FC = () => {
                               </span>
                             </div>
                           </div>
-                        ) : (
-                          <div className="mt-2 grid grid-cols-2 sm:grid-cols-4 gap-1 text-center text-[10px]">
-                            <div className="p-1 sm:p-1.5 rounded-lg sm:rounded-xl bg-white/[0.04]">
-                              <span className="text-slate-400 block text-[9px]">3h</span>
-                              <strong className="text-amber-300">{Math.round(room.price_3h / 1000)}k</strong>
+                        ) : (() => {
+                          const nowDate = todayStr();
+                          const nowTime = currentTimeStr();
+                          const p3 = resolveDynamicTransitPrice(room, 3, nowDate, nowTime, pricingRules);
+                          const p6 = resolveDynamicTransitPrice(room, 6, nowDate, nowTime, pricingRules);
+                          const p12 = resolveDynamicTransitPrice(room, 12, nowDate, nowTime, pricingRules);
+                          const p24 = resolveDynamicTransitPrice(room, 24, nowDate, nowTime, pricingRules);
+                          const activeRuleLabel = p3.appliedRuleName || p6.appliedRuleName || p12.appliedRuleName || p24.appliedRuleName;
+                          return (
+                            <div className="mt-2 space-y-1">
+                              {activeRuleLabel && (
+                                <span className="inline-block px-1.5 py-0.5 rounded-md bg-purple-500/20 border border-purple-500/30 text-purple-300 text-[9px] font-bold truncate max-w-full">
+                                  ⚡ {activeRuleLabel}
+                                </span>
+                              )}
+                              <div className="grid grid-cols-2 sm:grid-cols-4 gap-1 text-center text-[10px]">
+                                <div className="p-1 sm:p-1.5 rounded-lg sm:rounded-xl bg-white/[0.04]">
+                                  <span className="text-slate-400 block text-[9px]">3h</span>
+                                  <strong className="text-amber-300">{Math.round(p3.price / 1000)}k</strong>
+                                </div>
+                                <div className="p-1 sm:p-1.5 rounded-lg sm:rounded-xl bg-white/[0.04]">
+                                  <span className="text-slate-400 block text-[9px]">6h</span>
+                                  <strong className="text-amber-300">{Math.round(p6.price / 1000)}k</strong>
+                                </div>
+                                <div className="p-1 sm:p-1.5 rounded-lg sm:rounded-xl bg-white/[0.04]">
+                                  <span className="text-slate-400 block text-[9px]">12h</span>
+                                  <strong className="text-amber-300">{Math.round(p12.price / 1000)}k</strong>
+                                </div>
+                                <div className="p-1 sm:p-1.5 rounded-lg sm:rounded-xl bg-white/[0.04]">
+                                  <span className="text-slate-400 block text-[9px]">24h</span>
+                                  <strong className="text-amber-300">{Math.round(p24.price / 1000)}k</strong>
+                                </div>
+                              </div>
                             </div>
-                            <div className="p-1 sm:p-1.5 rounded-lg sm:rounded-xl bg-white/[0.04]">
-                              <span className="text-slate-400 block text-[9px]">6h</span>
-                              <strong className="text-amber-300">{Math.round(room.price_6h / 1000)}k</strong>
-                            </div>
-                            <div className="p-1 sm:p-1.5 rounded-lg sm:rounded-xl bg-white/[0.04]">
-                              <span className="text-slate-400 block text-[9px]">12h</span>
-                              <strong className="text-amber-300">{Math.round(room.price_12h / 1000)}k</strong>
-                            </div>
-                            <div className="p-1 sm:p-1.5 rounded-lg sm:rounded-xl bg-white/[0.04]">
-                              <span className="text-slate-400 block text-[9px]">24h</span>
-                              <strong className="text-amber-300">{Math.round(room.price_24h / 1000)}k</strong>
-                            </div>
-                          </div>
-                        )}
+                          );
+                        })()}
                       </div>
 
                       {/* Room Front Office Actions */}
@@ -1390,21 +1533,23 @@ export const TransitDashboardPage: React.FC = () => {
                         </div>
 
                         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              handleBookingUpdate(b, {
-                                payment_status: b.payment_status === 'paid' ? 'unpaid' : 'paid',
-                              })
-                            }
-                            className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border cursor-pointer ${
-                              b.payment_status === 'paid'
-                                ? 'bg-white/5 border-white/10 text-slate-300'
-                                : 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
-                            }`}
-                          >
-                            {b.payment_status === 'paid' ? 'Set Unpaid' : 'Tandai Lunas'}
-                          </button>
+                          {(b.payment_status !== 'paid' || isManager) && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                handleBookingUpdate(b, {
+                                  payment_status: b.payment_status === 'paid' ? 'unpaid' : 'paid',
+                                })
+                              }
+                              className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold border cursor-pointer ${
+                                b.payment_status === 'paid'
+                                  ? 'bg-white/5 border-white/10 text-slate-300'
+                                  : 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300'
+                              }`}
+                            >
+                              {b.payment_status === 'paid' ? 'Set Unpaid' : 'Tandai Lunas'}
+                            </button>
+                          )}
 
                           {b.status === 'pending' && (
                             <button
@@ -1471,14 +1616,16 @@ export const TransitDashboardPage: React.FC = () => {
                               <MessageCircle size={15} />
                             </a>
                           )}
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteBooking(b)}
-                            className="p-1.5 rounded-xl bg-white/5 hover:bg-rose-500/20 text-slate-400 hover:text-rose-300 cursor-pointer"
-                            title="Hapus"
-                          >
-                            <Trash2 size={15} />
-                          </button>
+                          {isManager && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteBooking(b)}
+                              className="p-1.5 rounded-xl bg-white/5 hover:bg-rose-500/20 text-slate-400 hover:text-rose-300 cursor-pointer"
+                              title="Hapus"
+                            >
+                              <Trash2 size={15} />
+                            </button>
+                          )}
                         </div>
                       </div>
                     );
@@ -1488,9 +1635,112 @@ export const TransitDashboardPage: React.FC = () => {
             </div>
           )}
 
-          {/* ==================== TAB 3: ROOM MANAGEMENT ==================== */}
-          {activeTab === 'rooms' && (
-            <div className="space-y-4">
+          {/* ==================== TAB 3: ROOM MANAGEMENT (MANAGER ONLY) ==================== */}
+          {activeTab === 'rooms' && isManager && (
+            <div className="space-y-5">
+              {/* Dynamic Pricing Rules Panel (Hours / Weekday / Weekend) */}
+              <div className="bg-[#0e1424] border border-purple-500/25 rounded-2xl p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h3 className="text-sm font-bold text-white flex items-center gap-2">
+                      <Clock size={15} className="text-purple-400" />
+                      <span>Aturan Harga Dinamis (Jam / Weekday / Weekend)</span>
+                    </h3>
+                    <p className="text-[11px] text-slate-400">
+                      Otomatis ubah tarif 3h/6h/12h/24h pada rentang jam tertentu (misal malam 18:00–06:00) atau hari Weekday/Weekend.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={openCreatePricingRule}
+                    className="px-3.5 py-2 rounded-xl bg-purple-500 hover:bg-purple-400 text-white font-black text-xs flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Plus size={14} />
+                    <span>Tambah Aturan Harga</span>
+                  </button>
+                </div>
+
+                {pricingRules.length === 0 ? (
+                  <p className="text-xs text-slate-500 py-2">
+                    Belum ada aturan harga khusus. Semua kamar menggunakan tarif dasar masing-masing.
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+                    {pricingRules.map((rule) => (
+                      <div
+                        key={rule.id}
+                        className={`p-3 rounded-2xl border flex flex-col justify-between gap-2 ${
+                          rule.is_active
+                            ? 'bg-purple-500/10 border-purple-500/30'
+                            : 'bg-white/[0.02] border-white/10 opacity-60'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <h4 className="text-xs font-bold text-white truncate">{rule.name}</h4>
+                              <span className="px-1.5 py-0.5 rounded bg-white/10 text-[9px] font-bold text-amber-300 uppercase">
+                                {rule.day_type === 'weekend' ? 'Weekend (Sab-Min)' : rule.day_type === 'weekday' ? 'Weekday (Sen-Jum)' : 'Setiap Hari'}
+                              </span>
+                              <span className="px-1.5 py-0.5 rounded bg-sky-500/20 text-[9px] font-mono text-sky-300">
+                                {rule.start_time}–{rule.end_time}
+                              </span>
+                            </div>
+                            <p className="text-[10px] text-slate-400 mt-1">
+                              {rule.room_code ? `Kamar ${rule.room_code}` : (rule.branch_name || 'Semua Cabang')} • Prioritas {rule.priority}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => handleTogglePricingRule(rule)}
+                              className={`px-2 py-1 rounded-lg text-[10px] font-bold cursor-pointer ${
+                                rule.is_active ? 'bg-emerald-500/20 text-emerald-300' : 'bg-white/10 text-slate-400'
+                              }`}
+                            >
+                              {rule.is_active ? 'Aktif' : 'Off'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => openEditPricingRule(rule)}
+                              className="p-1 rounded-lg bg-amber-500/15 text-amber-300 cursor-pointer"
+                            >
+                              <Edit3 size={12} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeletePricingRule(rule)}
+                              className="p-1 rounded-lg bg-rose-500/15 text-rose-300 cursor-pointer"
+                            >
+                              <Trash2 size={12} />
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-4 gap-1 text-center text-[10px]">
+                          <div className="p-1 rounded-lg bg-black/30">
+                            <span className="text-slate-400 block text-[9px]">3h</span>
+                            <strong className="text-amber-300">{rule.price_3h ? `${Math.round(rule.price_3h / 1000)}k` : '-'}</strong>
+                          </div>
+                          <div className="p-1 rounded-lg bg-black/30">
+                            <span className="text-slate-400 block text-[9px]">6h</span>
+                            <strong className="text-amber-300">{rule.price_6h ? `${Math.round(rule.price_6h / 1000)}k` : '-'}</strong>
+                          </div>
+                          <div className="p-1 rounded-lg bg-black/30">
+                            <span className="text-slate-400 block text-[9px]">12h</span>
+                            <strong className="text-amber-300">{rule.price_12h ? `${Math.round(rule.price_12h / 1000)}k` : '-'}</strong>
+                          </div>
+                          <div className="p-1 rounded-lg bg-black/30">
+                            <span className="text-slate-400 block text-[9px]">24h</span>
+                            <strong className="text-amber-300">{rule.price_24h ? `${Math.round(rule.price_24h / 1000)}k` : '-'}</strong>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+
               <div className="flex items-center justify-between">
                 <p className="text-xs text-slate-400">
                   Kelola unit kamar transit, tarif 3h / 6h / 12h / 24h, foto, dan status housekeeping.
@@ -1601,8 +1851,8 @@ export const TransitDashboardPage: React.FC = () => {
             </div>
           )}
 
-          {/* ==================== TAB 4: REPORTS & ANALYTICS ==================== */}
-          {activeTab === 'reports' && (
+          {/* ==================== TAB 4: REPORTS & ANALYTICS (MANAGER ONLY) ==================== */}
+          {activeTab === 'reports' && isManager && (
             <div className="space-y-5">
               {/* Filter Bar + Export CSV */}
               <div className="bg-[#0e1424] border border-white/10 rounded-2xl p-4 flex flex-wrap items-center justify-between gap-3">
@@ -1790,8 +2040,8 @@ export const TransitDashboardPage: React.FC = () => {
             </div>
           )}
 
-          {/* ==================== TAB 5: ADMIN USERS (STAFF) ==================== */}
-          {activeTab === 'admins' && (
+          {/* ==================== TAB 5: ADMIN USERS (MANAGER ONLY) ==================== */}
+          {activeTab === 'admins' && isManager && (
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3 bg-[#0e1424] border border-white/10 rounded-2xl p-4">
                 <div>
@@ -1966,7 +2216,7 @@ export const TransitDashboardPage: React.FC = () => {
         aria-label="Transit Admin Mobile Navigation"
         className="lg:hidden fixed bottom-0 left-0 right-0 z-50 bg-[#090d16]/95 backdrop-blur-xl border-t border-white/10 px-2 pt-1.5 pb-[calc(env(safe-area-inset-bottom,0px)+0.4rem)] shadow-[0_-8px_30px_rgba(0,0,0,0.85)]"
       >
-        <div className="grid grid-cols-5 gap-1 max-w-lg mx-auto">
+        <div className={`grid gap-1 max-w-lg mx-auto ${isManager ? 'grid-cols-5' : 'grid-cols-2'}`}>
           {navItems.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
@@ -2187,6 +2437,11 @@ export const TransitDashboardPage: React.FC = () => {
                   <div>
                     <span className="text-[10px] text-slate-400 block uppercase">Total Tarif ({walkInForm.duration_hours} Jam)</span>
                     <strong className="text-lg font-black text-amber-400">{formatRp(walkInPrice)}</strong>
+                    {walkInPriceResult.appliedRuleName && (
+                      <span className="block text-[10px] text-purple-300 font-bold">
+                        ⚡ {walkInPriceResult.appliedRuleName}
+                      </span>
+                    )}
                   </div>
                   <button
                     type="submit"
@@ -2560,6 +2815,210 @@ export const TransitDashboardPage: React.FC = () => {
                     className="px-5 py-2 rounded-xl bg-amber-400 text-slate-950 font-black uppercase cursor-pointer disabled:opacity-50"
                   >
                     {savingAdmin ? 'Menyimpan...' : 'Simpan User'}
+                  </button>
+                </div>
+              </form>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* ==================== MODAL: ADD / EDIT DYNAMIC PRICING RULE ==================== */}
+      <AnimatePresence>
+        {pricingModalOpen && (
+          <div className="fixed inset-0 z-[88] flex items-center justify-center bg-black/80 backdrop-blur-sm p-3 sm:p-4">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.96 }}
+              className="w-full max-w-lg max-h-[92vh] overflow-y-auto bg-[#0e1424] border border-white/15 rounded-3xl p-5 sm:p-6 shadow-2xl"
+            >
+              <div className="flex items-center justify-between pb-3 border-b border-white/10 mb-4">
+                <h2 className="text-base font-bold text-white flex items-center gap-2">
+                  <Clock size={16} className="text-purple-400" />
+                  <span>{editingRule ? 'Edit Aturan Harga' : 'Tambah Aturan Harga Dinamis'}</span>
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => setPricingModalOpen(false)}
+                  className="w-8 h-8 rounded-full bg-white/10 text-slate-300 flex items-center justify-center cursor-pointer"
+                >
+                  <X size={16} />
+                </button>
+              </div>
+
+              <form onSubmit={handleSavePricingRule} className="space-y-3.5 text-xs">
+                <div>
+                  <label className="font-bold text-slate-300 block mb-1">Nama Aturan *</label>
+                  <input
+                    type="text"
+                    required
+                    value={pricingForm.name}
+                    onChange={(e) => setPricingForm({ ...pricingForm, name: e.target.value })}
+                    placeholder="Misal: Tarif Malam (18:00-06:00) atau Tarif Weekend"
+                    className="w-full px-3 py-2 rounded-xl bg-white/[0.06] border border-white/10 text-white"
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="font-bold text-slate-300 block mb-1">Berlaku di Cabang</label>
+                    <select
+                      value={pricingForm.branch_id}
+                      disabled={Boolean(adminSession.admin.branch_id)}
+                      onChange={(e) => setPricingForm({ ...pricingForm, branch_id: e.target.value })}
+                      className="w-full px-3 py-2 rounded-xl bg-white/[0.06] border border-white/10 text-white disabled:opacity-60"
+                    >
+                      <option value="" className="bg-[#0e1424]">Semua Cabang</option>
+                      {branches.map((b) => (
+                        <option key={b.id} value={String(b.id)} className="bg-[#0e1424]">
+                          {b.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div>
+                    <label className="font-bold text-slate-300 block mb-1">Berlaku di Kamar</label>
+                    <select
+                      value={pricingForm.room_id}
+                      onChange={(e) => setPricingForm({ ...pricingForm, room_id: e.target.value })}
+                      className="w-full px-3 py-2 rounded-xl bg-white/[0.06] border border-white/10 text-white"
+                    >
+                      <option value="" className="bg-[#0e1424]">Semua Kamar</option>
+                      {rooms.map((r) => (
+                        <option key={r.id} value={String(r.id)} className="bg-[#0e1424]">
+                          {r.room_code || `TR-${r.id}`} — {r.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2.5">
+                  <div>
+                    <label className="font-bold text-slate-300 block mb-1">Hari</label>
+                    <select
+                      value={pricingForm.day_type}
+                      onChange={(e) => setPricingForm({ ...pricingForm, day_type: e.target.value as any })}
+                      className="w-full px-2.5 py-2 rounded-xl bg-white/[0.06] border border-white/10 text-white"
+                    >
+                      <option value="all" className="bg-[#0e1424]">Setiap Hari</option>
+                      <option value="weekday" className="bg-[#0e1424]">Weekday (Sen–Jum)</option>
+                      <option value="weekend" className="bg-[#0e1424]">Weekend (Sab–Min)</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="font-bold text-slate-300 block mb-1">Jam Mulai</label>
+                    <input
+                      type="time"
+                      required
+                      value={pricingForm.start_time}
+                      onChange={(e) => setPricingForm({ ...pricingForm, start_time: e.target.value })}
+                      className="w-full px-2.5 py-2 rounded-xl bg-white/[0.06] border border-white/10 text-white"
+                    />
+                  </div>
+                  <div>
+                    <label className="font-bold text-slate-300 block mb-1">Jam Selesai</label>
+                    <input
+                      type="time"
+                      required
+                      value={pricingForm.end_time}
+                      onChange={(e) => setPricingForm({ ...pricingForm, end_time: e.target.value })}
+                      className="w-full px-2.5 py-2 rounded-xl bg-white/[0.06] border border-white/10 text-white"
+                    />
+                  </div>
+                </div>
+                <p className="text-[10px] text-slate-400">
+                  Tips: Mendukung jam lintas tengah malam (misal <strong>18:00</strong> s/d <strong>06:00</strong>) atau seharian penuh (<strong>00:00</strong> s/d <strong>23:59</strong>).
+                </p>
+
+                <div className="p-3.5 rounded-2xl bg-purple-500/10 border border-purple-500/25">
+                  <p className="text-[11px] font-black text-purple-300 uppercase tracking-wider mb-2">
+                    Harga Khusus (Kosongkan jika ikut harga normal)
+                  </p>
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                    <div>
+                      <label className="text-[10px] font-bold text-slate-300 block mb-1">3 Jam</label>
+                      <input
+                        type="number"
+                        min={0}
+                        placeholder="Normal"
+                        value={pricingForm.price_3h}
+                        onChange={(e) => setPricingForm({ ...pricingForm, price_3h: e.target.value })}
+                        className="w-full px-2 py-2 rounded-xl bg-black/40 border border-white/10 text-white font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-bold text-slate-300 block mb-1">6 Jam</label>
+                      <input
+                        type="number"
+                        min={0}
+                        placeholder="Normal"
+                        value={pricingForm.price_6h}
+                        onChange={(e) => setPricingForm({ ...pricingForm, price_6h: e.target.value })}
+                        className="w-full px-2 py-2 rounded-xl bg-black/40 border border-white/10 text-white font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-bold text-slate-300 block mb-1">12 Jam</label>
+                      <input
+                        type="number"
+                        min={0}
+                        placeholder="Normal"
+                        value={pricingForm.price_12h}
+                        onChange={(e) => setPricingForm({ ...pricingForm, price_12h: e.target.value })}
+                        className="w-full px-2 py-2 rounded-xl bg-black/40 border border-white/10 text-white font-bold"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[10px] font-bold text-slate-300 block mb-1">24 Jam</label>
+                      <input
+                        type="number"
+                        min={0}
+                        placeholder="Normal"
+                        value={pricingForm.price_24h}
+                        onChange={(e) => setPricingForm({ ...pricingForm, price_24h: e.target.value })}
+                        className="w-full px-2 py-2 rounded-xl bg-black/40 border border-white/10 text-white font-bold"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between gap-3">
+                  <div className="flex items-center gap-2">
+                    <label className="font-bold text-slate-300">Prioritas:</label>
+                    <input
+                      type="number"
+                      value={pricingForm.priority}
+                      onChange={(e) => setPricingForm({ ...pricingForm, priority: Number(e.target.value) })}
+                      className="w-16 px-2 py-1.5 rounded-xl bg-white/[0.06] border border-white/10 text-white font-bold"
+                    />
+                  </div>
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={pricingForm.is_active}
+                      onChange={(e) => setPricingForm({ ...pricingForm, is_active: e.target.checked })}
+                      className="accent-purple-400"
+                    />
+                    <span className="font-bold text-slate-200">Aktifkan Aturan</span>
+                  </label>
+                </div>
+
+                <div className="flex justify-end gap-2 pt-3 border-t border-white/10">
+                  <button
+                    type="button"
+                    onClick={() => setPricingModalOpen(false)}
+                    className="px-4 py-2 rounded-xl bg-white/5 text-slate-300 font-bold cursor-pointer"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingRule}
+                    className="px-5 py-2 rounded-xl bg-purple-500 hover:bg-purple-400 text-white font-black uppercase cursor-pointer disabled:opacity-50"
+                  >
+                    {savingRule ? 'Menyimpan...' : 'Simpan Aturan'}
                   </button>
                 </div>
               </form>

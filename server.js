@@ -314,6 +314,26 @@ async function initializeDatabase() {
       );
     }
 
+    // Create transit_pricing_rules table for time-range / weekday / weekend pricing
+    await dbConnection.query(`
+      CREATE TABLE IF NOT EXISTS transit_pricing_rules (
+        \`id\` INT AUTO_INCREMENT PRIMARY KEY,
+        \`name\` VARCHAR(150) NOT NULL,
+        \`branch_id\` INT DEFAULT NULL,
+        \`room_id\` INT DEFAULT NULL,
+        \`day_type\` VARCHAR(20) DEFAULT 'all',
+        \`start_time\` VARCHAR(8) DEFAULT '00:00',
+        \`end_time\` VARCHAR(8) DEFAULT '23:59',
+        \`price_3h\` INT DEFAULT NULL,
+        \`price_6h\` INT DEFAULT NULL,
+        \`price_12h\` INT DEFAULT NULL,
+        \`price_24h\` INT DEFAULT NULL,
+        \`priority\` INT DEFAULT 10,
+        \`is_active\` TINYINT(1) DEFAULT 1,
+        \`created_at\` TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    `);
+
     // Ensure Front Office columns exist on transit_rooms and transit_bookings
     const ensureColumn = async (table, col, defSql) => {
       const [cols] = await dbConnection.query(`SHOW COLUMNS FROM ${table} LIKE ?`, [col]);
@@ -3196,6 +3216,83 @@ function requireTransitAdmin(req, res, next) {
   next();
 }
 
+function requireTransitManager(req, res, next) {
+  const role = String(req.transitAdmin?.role || '').toLowerCase();
+  if (role !== 'owner' && role !== 'admin') {
+    return res.status(403).json({ error: 'Akses ditolak. Fitur ini khusus Owner / Admin (tidak tersedia untuk FO / Cashier).' });
+  }
+  next();
+}
+
+function timeToMinutes(t) {
+  const parts = String(t || '00:00').split(':');
+  const h = parseInt(parts[0], 10) || 0;
+  const m = parseInt(parts[1], 10) || 0;
+  return h * 60 + m;
+}
+
+function matchesTimeWindow(timeStr, startStr, endStr) {
+  const cur = timeToMinutes(timeStr);
+  const start = timeToMinutes(startStr || '00:00');
+  const end = timeToMinutes(endStr || '23:59');
+  if (start <= end) {
+    return cur >= start && cur <= end;
+  }
+  // Overnight window (e.g., 18:00 to 06:00)
+  return cur >= start || cur <= end;
+}
+
+function resolveDynamicTransitPrice(room, durationHours, checkInDate, checkInTime, rules) {
+  const baseMap = {
+    3: Number(room.price_3h || 0),
+    6: Number(room.price_6h || 0),
+    12: Number(room.price_12h || 0),
+    24: Number(room.price_24h || 0),
+  };
+  let finalPrice = baseMap[Number(durationHours)] || 0;
+  let appliedRuleName = null;
+
+  if (!Array.isArray(rules) || rules.length === 0) {
+    return { price: finalPrice, appliedRuleName };
+  }
+
+  let dayOfWeek = new Date().getDay();
+  if (checkInDate) {
+    const dt = new Date(`${checkInDate}T12:00:00`);
+    if (!isNaN(dt.getTime())) dayOfWeek = dt.getDay();
+  }
+  const isWeekend = dayOfWeek === 0 || dayOfWeek === 6;
+  const timeVal = checkInTime || '12:00';
+  const durField = `price_${Number(durationHours)}h`;
+
+  const matched = rules
+    .filter((r) => {
+      if (!r.is_active) return false;
+      const overrideVal = Number(r[durField] || 0);
+      if (overrideVal <= 0) return false;
+      if (r.room_id && Number(r.room_id) !== Number(room.id)) return false;
+      if (r.branch_id && Number(r.branch_id) !== Number(room.branch_id)) return false;
+      if (r.day_type === 'weekend' && !isWeekend) return false;
+      if (r.day_type === 'weekday' && isWeekend) return false;
+      if (!matchesTimeWindow(timeVal, r.start_time, r.end_time)) return false;
+      return true;
+    })
+    .sort((a, b) => {
+      const pDiff = Number(b.priority || 0) - Number(a.priority || 0);
+      if (pDiff !== 0) return pDiff;
+      const aSpec = (a.room_id ? 2 : 0) + (a.branch_id ? 1 : 0);
+      const bSpec = (b.room_id ? 2 : 0) + (b.branch_id ? 1 : 0);
+      return bSpec - aSpec;
+    });
+
+  if (matched.length > 0) {
+    finalPrice = Number(matched[0][durField]);
+    appliedRuleName = matched[0].name;
+  }
+
+  return { price: finalPrice, appliedRuleName };
+}
+
 function resolveEffectiveBranchId(req) {
   if (req.transitAdmin && req.transitAdmin.branch_id) {
     return Number(req.transitAdmin.branch_id);
@@ -3343,8 +3440,8 @@ app.get('/api/transit/rooms', async (req, res) => {
   }
 });
 
-// POST Create Transit Room (Admin)
-app.post('/api/transit/rooms', requireTransitAdmin, async (req, res) => {
+// POST Create Transit Room (Manager Only)
+app.post('/api/transit/rooms', requireTransitAdmin, requireTransitManager, async (req, res) => {
   try {
     const effectiveBranchId = resolveEffectiveBranchId(req);
     const {
@@ -3405,8 +3502,8 @@ app.post('/api/transit/rooms', requireTransitAdmin, async (req, res) => {
   }
 });
 
-// PUT Update Transit Room (Admin)
-app.put('/api/transit/rooms/:id', requireTransitAdmin, async (req, res) => {
+// PUT Update Transit Room (Manager Only)
+app.put('/api/transit/rooms/:id', requireTransitAdmin, requireTransitManager, async (req, res) => {
   try {
     const roomId = Number(req.params.id);
     if (!roomId) return res.status(400).json({ error: 'ID kamar tidak valid.' });
@@ -3467,8 +3564,8 @@ app.put('/api/transit/rooms/:id', requireTransitAdmin, async (req, res) => {
   }
 });
 
-// DELETE Transit Room (Admin)
-app.delete('/api/transit/rooms/:id', requireTransitAdmin, async (req, res) => {
+// DELETE Transit Room (Manager Only)
+app.delete('/api/transit/rooms/:id', requireTransitAdmin, requireTransitManager, async (req, res) => {
   try {
     const roomId = Number(req.params.id);
     await pool.query('DELETE FROM transit_rooms WHERE id = ?', [roomId]);
@@ -3503,13 +3600,9 @@ app.post('/api/transit/bookings', async (req, res) => {
       return res.status(409).json({ error: 'Maaf, kamar transit ini sedang tidak tersedia.' });
     }
 
-    const priceMap = {
-      3: room.price_3h,
-      6: room.price_6h,
-      12: room.price_12h,
-      24: room.price_24h,
-    };
-    const amount = Number(priceMap[dur] || 0);
+    const [pricingRules] = await pool.query('SELECT * FROM transit_pricing_rules WHERE is_active = 1');
+    const resolvedPrice = resolveDynamicTransitPrice(room, dur, check_in_date, check_in_time, pricingRules);
+    const amount = Number(resolvedPrice.price || 0);
     if (amount <= 0) {
       return res.status(400).json({ error: `Paket ${dur} jam belum tersedia untuk kamar ini.` });
     }
@@ -3652,6 +3745,10 @@ app.patch('/api/transit/bookings/:id', requireTransitAdmin, async (req, res) => 
     }
 
     const nextStatus = status !== undefined ? status : prev.status;
+    const isCashier = String(req.transitAdmin?.role || '').toLowerCase() === 'cashier';
+    if (isCashier && prev.payment_status === 'paid' && payment_status === 'unpaid') {
+      return res.status(403).json({ error: 'FO / Cashier tidak diizinkan mengubah status Lunas kembali menjadi Unpaid.' });
+    }
     const setCheckInNow = nextStatus === 'checked_in' && prev.status !== 'checked_in';
     const setCheckOutNow = nextStatus === 'checked_out' && prev.status !== 'checked_out';
 
@@ -3743,13 +3840,14 @@ app.post('/api/transit/admin/walkin', requireTransitAdmin, async (req, res) => {
     if (roomRows.length === 0) return res.status(404).json({ error: 'Kamar transit tidak ditemukan.' });
     const room = formatTransitRoomRow(roomRows[0]);
 
-    const priceMap = { 3: room.price_3h, 6: room.price_6h, 12: room.price_12h, 24: room.price_24h };
-    const amount = Number(priceMap[dur] || 0);
-
     const now = new Date();
     const pad = (n) => String(n).padStart(2, '0');
     const finalDate = check_in_date || `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
     const finalTime = check_in_time || `${pad(now.getHours())}:${pad(now.getMinutes())}`;
+
+    const [pricingRules] = await pool.query('SELECT * FROM transit_pricing_rules WHERE is_active = 1');
+    const resolvedPrice = resolveDynamicTransitPrice(room, dur, finalDate, finalTime, pricingRules);
+    const amount = Number(resolvedPrice.price || 0);
 
     let checkOutAt = '';
     try {
@@ -3812,8 +3910,8 @@ app.get('/api/transit/admin/branches', requireTransitAdmin, async (req, res) => 
   }
 });
 
-// POST Create Transit Branch (Admin)
-app.post('/api/transit/admin/branches', requireTransitAdmin, async (req, res) => {
+// POST Create Transit Branch (Manager Only)
+app.post('/api/transit/admin/branches', requireTransitAdmin, requireTransitManager, async (req, res) => {
   try {
     const { name, city, address, phone } = req.body;
     if (!name || !String(name).trim()) {
@@ -3831,8 +3929,8 @@ app.post('/api/transit/admin/branches', requireTransitAdmin, async (req, res) =>
   }
 });
 
-// DELETE Transit Branch (Admin)
-app.delete('/api/transit/admin/branches/:id', requireTransitAdmin, async (req, res) => {
+// DELETE Transit Branch (Manager Only)
+app.delete('/api/transit/admin/branches/:id', requireTransitAdmin, requireTransitManager, async (req, res) => {
   try {
     const id = Number(req.params.id);
     await pool.query('UPDATE admins SET branch_id = NULL WHERE branch_id = ?', [id]);
@@ -3845,8 +3943,130 @@ app.delete('/api/transit/admin/branches/:id', requireTransitAdmin, async (req, r
   }
 });
 
-// GET Transit Admin Users (Staff List with Branch Name)
-app.get('/api/transit/admin/users', requireTransitAdmin, async (req, res) => {
+// GET Transit Pricing Rules (readable by all logged-in staff for live Walk-In price calculation)
+app.get('/api/transit/admin/pricing-rules', requireTransitAdmin, async (req, res) => {
+  try {
+    const branchId = resolveEffectiveBranchId(req);
+    const where = branchId ? 'WHERE (pr.branch_id IS NULL OR pr.branch_id = ?)' : '';
+    const params = branchId ? [branchId] : [];
+    const [rows] = await pool.query(
+      `SELECT pr.*, b.name AS branch_name, r.name AS room_name, r.room_code
+       FROM transit_pricing_rules pr
+       LEFT JOIN transit_branches b ON b.id = pr.branch_id
+       LEFT JOIN transit_rooms r ON r.id = pr.room_id
+       ${where}
+       ORDER BY pr.priority DESC, pr.id DESC`,
+      params
+    );
+    res.json(
+      rows.map((row) => ({
+        ...row,
+        branch_id: row.branch_id ? Number(row.branch_id) : null,
+        room_id: row.room_id ? Number(row.room_id) : null,
+        price_3h: row.price_3h ? Number(row.price_3h) : null,
+        price_6h: row.price_6h ? Number(row.price_6h) : null,
+        price_12h: row.price_12h ? Number(row.price_12h) : null,
+        price_24h: row.price_24h ? Number(row.price_24h) : null,
+        priority: Number(row.priority || 10),
+        is_active: Boolean(row.is_active),
+      }))
+    );
+  } catch (err) {
+    console.error('Error in GET /api/transit/admin/pricing-rules:', err);
+    res.status(500).json({ error: 'Gagal memuat aturan harga dinamis.' });
+  }
+});
+
+// POST Create Transit Pricing Rule (Manager Only)
+app.post('/api/transit/admin/pricing-rules', requireTransitAdmin, requireTransitManager, async (req, res) => {
+  try {
+    const {
+      name, branch_id, room_id, day_type, start_time, end_time,
+      price_3h, price_6h, price_12h, price_24h, priority, is_active
+    } = req.body;
+    if (!name || !String(name).trim()) {
+      return res.status(400).json({ error: 'Nama aturan harga wajib diisi.' });
+    }
+    const safeDay = ['all', 'weekday', 'weekend'].includes(day_type) ? day_type : 'all';
+    const finalBranch = req.transitAdmin?.branch_id ? Number(req.transitAdmin.branch_id) : (branch_id ? Number(branch_id) : null);
+    const [result] = await pool.query(
+      `INSERT INTO transit_pricing_rules
+        (name, branch_id, room_id, day_type, start_time, end_time, price_3h, price_6h, price_12h, price_24h, priority, is_active)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        String(name).trim(),
+        finalBranch,
+        room_id ? Number(room_id) : null,
+        safeDay,
+        start_time || '00:00',
+        end_time || '23:59',
+        price_3h ? Number(price_3h) : null,
+        price_6h ? Number(price_6h) : null,
+        price_12h ? Number(price_12h) : null,
+        price_24h ? Number(price_24h) : null,
+        Number(priority || 10),
+        is_active === false ? 0 : 1
+      ]
+    );
+    const [rows] = await pool.query('SELECT * FROM transit_pricing_rules WHERE id = ?', [result.insertId]);
+    res.status(201).json({ ...rows[0], is_active: Boolean(rows[0].is_active) });
+  } catch (err) {
+    console.error('Error in POST /api/transit/admin/pricing-rules:', err);
+    res.status(500).json({ error: 'Gagal menambahkan aturan harga.' });
+  }
+});
+
+// PUT Update Transit Pricing Rule (Manager Only)
+app.put('/api/transit/admin/pricing-rules/:id', requireTransitAdmin, requireTransitManager, async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const [existing] = await pool.query('SELECT * FROM transit_pricing_rules WHERE id = ?', [id]);
+    if (existing.length === 0) return res.status(404).json({ error: 'Aturan harga tidak ditemukan.' });
+    const prev = existing[0];
+    const b = req.body;
+    const safeDay = b.day_type && ['all', 'weekday', 'weekend'].includes(b.day_type) ? b.day_type : prev.day_type;
+    await pool.query(
+      `UPDATE transit_pricing_rules
+       SET name = ?, branch_id = ?, room_id = ?, day_type = ?, start_time = ?, end_time = ?,
+           price_3h = ?, price_6h = ?, price_12h = ?, price_24h = ?, priority = ?, is_active = ?
+       WHERE id = ?`,
+      [
+        b.name !== undefined ? String(b.name).trim() : prev.name,
+        b.branch_id !== undefined ? (b.branch_id ? Number(b.branch_id) : null) : prev.branch_id,
+        b.room_id !== undefined ? (b.room_id ? Number(b.room_id) : null) : prev.room_id,
+        safeDay,
+        b.start_time !== undefined ? b.start_time : prev.start_time,
+        b.end_time !== undefined ? b.end_time : prev.end_time,
+        b.price_3h !== undefined ? (b.price_3h ? Number(b.price_3h) : null) : prev.price_3h,
+        b.price_6h !== undefined ? (b.price_6h ? Number(b.price_6h) : null) : prev.price_6h,
+        b.price_12h !== undefined ? (b.price_12h ? Number(b.price_12h) : null) : prev.price_12h,
+        b.price_24h !== undefined ? (b.price_24h ? Number(b.price_24h) : null) : prev.price_24h,
+        b.priority !== undefined ? Number(b.priority) : prev.priority,
+        b.is_active !== undefined ? (b.is_active ? 1 : 0) : prev.is_active,
+        id
+      ]
+    );
+    const [rows] = await pool.query('SELECT * FROM transit_pricing_rules WHERE id = ?', [id]);
+    res.json({ ...rows[0], is_active: Boolean(rows[0].is_active) });
+  } catch (err) {
+    console.error('Error in PUT /api/transit/admin/pricing-rules/:id:', err);
+    res.status(500).json({ error: 'Gagal memperbarui aturan harga.' });
+  }
+});
+
+// DELETE Transit Pricing Rule (Manager Only)
+app.delete('/api/transit/admin/pricing-rules/:id', requireTransitAdmin, requireTransitManager, async (req, res) => {
+  try {
+    await pool.query('DELETE FROM transit_pricing_rules WHERE id = ?', [Number(req.params.id)]);
+    res.json({ success: true });
+  } catch (err) {
+    console.error('Error in DELETE /api/transit/admin/pricing-rules/:id:', err);
+    res.status(500).json({ error: 'Gagal menghapus aturan harga.' });
+  }
+});
+
+// GET Transit Admin Users (Manager Only)
+app.get('/api/transit/admin/users', requireTransitAdmin, requireTransitManager, async (req, res) => {
   try {
     const [rows] = await pool.query(
       `SELECT a.id, a.username, a.name, a.email, a.role, a.branch_id, b.name AS branch_name, a.is_active, a.created_at
@@ -3861,8 +4081,8 @@ app.get('/api/transit/admin/users', requireTransitAdmin, async (req, res) => {
   }
 });
 
-// POST Create Transit Admin User
-app.post('/api/transit/admin/users', requireTransitAdmin, async (req, res) => {
+// POST Create Transit Admin User (Manager Only)
+app.post('/api/transit/admin/users', requireTransitAdmin, requireTransitManager, async (req, res) => {
   try {
     const { username, password, name, email, role, branch_id } = req.body;
     if (!username || !password || !name) {
@@ -3890,8 +4110,8 @@ app.post('/api/transit/admin/users', requireTransitAdmin, async (req, res) => {
   }
 });
 
-// PUT Update Transit Admin User (including branch_id assignment)
-app.put('/api/transit/admin/users/:id', requireTransitAdmin, async (req, res) => {
+// PUT Update Transit Admin User (Manager Only)
+app.put('/api/transit/admin/users/:id', requireTransitAdmin, requireTransitManager, async (req, res) => {
   try {
     const userId = Number(req.params.id);
     const { name, email, role, branch_id, is_active, password } = req.body;
@@ -3927,8 +4147,8 @@ app.put('/api/transit/admin/users/:id', requireTransitAdmin, async (req, res) =>
   }
 });
 
-// DELETE Transit Admin User
-app.delete('/api/transit/admin/users/:id', requireTransitAdmin, async (req, res) => {
+// DELETE Transit Admin User (Manager Only)
+app.delete('/api/transit/admin/users/:id', requireTransitAdmin, requireTransitManager, async (req, res) => {
   try {
     const userId = Number(req.params.id);
     if (req.transitAdmin?.id === userId) {
@@ -3942,8 +4162,8 @@ app.delete('/api/transit/admin/users/:id', requireTransitAdmin, async (req, res)
   }
 });
 
-// GET Transit Financial & Front Office Reports (branch-scoped)
-app.get('/api/transit/admin/reports', requireTransitAdmin, async (req, res) => {
+// GET Transit Financial & Front Office Reports (Manager Only, branch-scoped)
+app.get('/api/transit/admin/reports', requireTransitAdmin, requireTransitManager, async (req, res) => {
   try {
     const { start_date, end_date } = req.query;
     const branchId = resolveEffectiveBranchId(req);
@@ -4069,8 +4289,8 @@ app.get('/api/transit/admin/reports', requireTransitAdmin, async (req, res) => {
   }
 });
 
-// DELETE Transit Booking (Admin Dashboard)
-app.delete('/api/transit/bookings/:id', requireTransitAdmin, async (req, res) => {
+// DELETE Transit Booking (Manager Only)
+app.delete('/api/transit/bookings/:id', requireTransitAdmin, requireTransitManager, async (req, res) => {
   try {
     const bookingId = Number(req.params.id);
     await pool.query('DELETE FROM transit_bookings WHERE id = ?', [bookingId]);
