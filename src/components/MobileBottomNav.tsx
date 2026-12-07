@@ -1,6 +1,6 @@
 import React from 'react';
 import { motion } from 'framer-motion';
-import { Search, MapPin, Heart, Building2, MessageCircle, LogIn, User } from 'lucide-react';
+import { Search, MapPin, Heart, Building2, MessageCircle, LogIn, User, Clock } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import type { UserSession } from '../api';
 import { useLiveChat } from '../utils/liveChat';
@@ -18,7 +18,7 @@ export interface MobileBottomNavProps {
   onFavoritesClick?: () => void;
 }
 
-export type MobileNavTab = 'search' | 'map' | 'favorite' | 'mykos' | 'chat' | 'profile';
+export type MobileNavTab = 'search' | 'transit' | 'map' | 'favorite' | 'mykos' | 'chat' | 'profile';
 
 export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
   userSession,
@@ -37,6 +37,13 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
 
   // Determine active tab dynamically based on route and open modals
   const activeTab: MobileNavTab = React.useMemo(() => {
+    if (
+      location.pathname === '/transit' ||
+      location.pathname === '/pesanan-transit' ||
+      location.pathname === '/transit-saya'
+    ) {
+      return 'transit';
+    }
     if (location.pathname === '/map') {
       return 'map';
     }
@@ -79,6 +86,10 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
     }
   };
 
+  const handleTransitClick = () => {
+    navigate('/transit');
+  };
+
   const handleMapClick = () => {
     navigate('/map');
   };
@@ -117,6 +128,12 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
       label: t('tab_search'),
       icon: Search,
       onClick: handleSearchClick,
+    },
+    {
+      id: 'transit' as MobileNavTab,
+      label: 'Transit',
+      icon: Clock,
+      onClick: handleTransitClick,
     },
     {
       id: 'map' as MobileNavTab,
@@ -175,7 +192,7 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
               key={item.id}
               type="button"
               onClick={item.onClick}
-              className="relative flex-1 flex flex-col items-center justify-center py-2 px-1 rounded-xl transition-all duration-200 cursor-pointer active:scale-95 group focus:outline-none"
+              className="relative flex-1 min-w-0 flex flex-col items-center justify-center py-2 px-0.5 rounded-xl transition-all duration-200 cursor-pointer active:scale-95 group focus:outline-none"
             >
               {/* Sliding Interactive Active Box Selection with Ambient Glow */}
               {isActive && (

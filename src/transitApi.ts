@@ -308,6 +308,7 @@ export async function createTransitBooking(payload: {
   guest_name: string;
   guest_phone: string;
   guest_email?: string;
+  guest_id_number: string;
   duration_hours: 3 | 6 | 12 | 24;
   check_in_date: string;
   check_in_time: string;
@@ -320,6 +321,94 @@ export async function createTransitBooking(payload: {
     body: JSON.stringify(payload),
   });
   return parseJsonOrThrow(res, 'Gagal membuat pesanan transit.');
+}
+
+export async function fetchMyTransitBookings(params: {
+  phone?: string | null;
+  email?: string | null;
+}): Promise<TransitBooking[]> {
+  const qs = new URLSearchParams();
+  if (params.phone) qs.set('phone', params.phone);
+  if (params.email) qs.set('email', params.email);
+  const res = await fetch(`${TRANSIT_API_ORIGIN}/api/transit/my-bookings?${qs.toString()}`, {
+    headers: { 'Accept': 'application/json' },
+  });
+  return parseJsonOrThrow<TransitBooking[]>(res, 'Gagal memuat pesanan transit Anda.');
+}
+
+export async function createTransitDokuCheckout(reference: string): Promise<{
+  success: boolean;
+  already_paid?: boolean;
+  mode?: string;
+  payment_url?: string;
+  reference?: string;
+  amount?: number;
+  booking: TransitBooking;
+}> {
+  const res = await fetch(
+    `${TRANSIT_API_ORIGIN}/api/transit/bookings/${encodeURIComponent(reference)}/doku-checkout`,
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+    }
+  );
+  return parseJsonOrThrow(res, 'Gagal membuat link pembayaran DOKU.');
+}
+
+export async function fetchTransitBookingStatus(reference: string): Promise<{
+  booking: TransitBooking;
+  doku_configured: boolean;
+  doku_mode: string;
+}> {
+  const res = await fetch(
+    `${TRANSIT_API_ORIGIN}/api/transit/bookings/${encodeURIComponent(reference)}/status`,
+    {
+      headers: { 'Accept': 'application/json' },
+    }
+  );
+  return parseJsonOrThrow(res, 'Gagal memeriksa status pembayaran pesanan.');
+}
+
+export async function fetchPublicTransitPricingRules(): Promise<TransitPricingRule[]> {
+  const res = await fetch(`${TRANSIT_API_ORIGIN}/api/transit/pricing-rules/public`, {
+    headers: { 'Accept': 'application/json' },
+  });
+  return parseJsonOrThrow<TransitPricingRule[]>(res, 'Gagal memuat aturan harga.');
+}
+
+export async function sendTransitWhatsappOtp(phone: string): Promise<{
+  success: boolean;
+  phone: string;
+  channel: string;
+  expires_in_seconds: number;
+  message: string;
+  debug_otp?: string;
+}> {
+  const res = await fetch(`${TRANSIT_API_ORIGIN}/api/transit/whatsapp/send-otp`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+    body: JSON.stringify({ phone }),
+  });
+  return parseJsonOrThrow(res, 'Gagal mengirim kode OTP WhatsApp.');
+}
+
+export async function verifyTransitWhatsappOtp(
+  phone: string,
+  code: string
+): Promise<{
+  success: boolean;
+  phone: string;
+  phone_verified: boolean;
+  phone_verified_at: string;
+  wa_verified_token: string;
+  message: string;
+}> {
+  const res = await fetch(`${TRANSIT_API_ORIGIN}/api/transit/whatsapp/verify-otp`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Accept': 'application/json' },
+    body: JSON.stringify({ phone, code }),
+  });
+  return parseJsonOrThrow(res, 'Gagal memverifikasi kode OTP WhatsApp.');
 }
 
 export async function createFrontDeskWalkIn(

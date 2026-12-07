@@ -162,6 +162,7 @@ export const MyLeasesPage: React.FC<MyLeasesPageProps> = ({
         onNavClick={(sec) => {
           if (sec === 'home') navigate('/');
           else if (sec === 'work' || sec === 'katalog') navigate('/katalog');
+          else if (sec === 'transit') navigate('/transit');
           else if (sec === 'map') navigate('/map');
           else if (sec === 'resort') navigate('/resort');
           else if (sec === 'cart') navigate('/cart');
@@ -220,6 +221,21 @@ export const MyLeasesPage: React.FC<MyLeasesPageProps> = ({
               </button>
             )}
           </div>
+        </div>
+
+        {/* Mode Switcher: Kos Bulanan vs Dashboard Transit */}
+        <div className="grid grid-cols-2 gap-2 p-1.5 rounded-2xl bg-slate-900/90 border border-slate-800 mb-5">
+          <div className="py-2.5 px-3 rounded-xl bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 text-xs font-black flex items-center justify-center gap-2">
+            <Building2 size={14} />
+            <span>Dashboard Kos Bulanan</span>
+          </div>
+          <Link
+            to="/pesanan-transit"
+            className="py-2.5 px-3 rounded-xl bg-transparent hover:bg-amber-500/15 text-slate-300 hover:text-amber-300 text-xs font-bold flex items-center justify-center gap-2 transition-colors"
+          >
+            <Clock size={14} className="text-amber-400" />
+            <span>Dashboard Transit</span>
+          </Link>
         </div>
 
         {/* Unauthenticated View */}

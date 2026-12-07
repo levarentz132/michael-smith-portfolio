@@ -17,6 +17,7 @@ import {
   Zap,
   Settings,
   ShoppingCart,
+  Clock,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import type { Property, WebsiteSettings } from '../api';
@@ -312,6 +313,16 @@ export const MobileAppHome: React.FC<MobileAppHomeProps> = ({
                   {cartCount}
                 </span>
               )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => navigate('/transit')}
+              className="px-2.5 py-1.5 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/40 text-amber-300 text-[11px] font-black flex items-center gap-1 transition-all active:scale-95"
+              aria-label="Kamar Transit"
+            >
+              <Clock size={13} />
+              <span>Transit</span>
             </button>
 
             <button

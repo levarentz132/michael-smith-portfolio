@@ -22,6 +22,8 @@ import { MapSelectorPage } from './components/MapSelectorPage';
 import { PrivacyPolicyPage } from './components/PrivacyPolicyPage';
 import { CatalogPage } from './components/CatalogPage';
 import { CartPage } from './components/CartPage';
+import { TransitPage } from './components/TransitPage';
+import { MyTransitBookingsPage } from './components/MyTransitBookingsPage';
 import { TransitDashboardPage } from './components/TransitDashboardPage';
 import { isTransitDashboardSubdomain } from './transitApi';
 import { FavoritesPage } from './components/FavoritesPage';
@@ -393,8 +395,34 @@ function App() {
   return (
     <>
       <Routes>
-        {/* Public Transit page temporarily disabled while finalizing Transit Admin Dashboard */}
-        <Route path="/transit" element={<Navigate to="/" replace />} />
+        {/* Public Transit Booking & Online DOKU Payment Page */}
+        <Route
+          path="/transit"
+          element={
+            <TransitPage
+              settings={settings}
+              session={userSession}
+              cartCount={cartCount}
+              onLogout={handleLogout}
+              onLoginClick={() => navigate('/akun')}
+              onSessionUpdate={(updated) => setUserSession(updated)}
+            />
+          }
+        />
+
+        {/* Dedicated User Transit Bookings Dashboard Route */}
+        <Route
+          path="/pesanan-transit"
+          element={
+            <MyTransitBookingsPage
+              session={userSession}
+              onLoginSuccess={handleLoginSuccess}
+              onLogout={handleLogout}
+              settings={settings}
+            />
+          }
+        />
+        <Route path="/transit-saya" element={<Navigate to="/pesanan-transit" replace />} />
 
         {/* Dedicated Transit Admin Dashboard Route (also auto-loaded on transit.* subdomain) */}
         <Route path="/transit-admin" element={<TransitDashboardPage />} />
@@ -585,7 +613,7 @@ function App() {
                   onNavClick={handleNavClick} 
                   session={userSession}
                   onLogout={handleLogout}
-                  onLoginClick={() => setLoginOpen(true)}
+                  onLoginClick={() => navigate('/akun')}
                   onProfileClick={() => navigate('/akun')}
                   onCartClick={() => navigate('/cart')}
                   onOpenSettings={() => setSettingsOpen(true)}

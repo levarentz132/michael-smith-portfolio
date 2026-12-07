@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
-import { MapPin } from 'lucide-react';
+import { MapPin, Clock } from 'lucide-react';
 import Hls from 'hls.js';
 import { gsap } from 'gsap';
 import { fetchSettings, type WebsiteSettings } from '../api';
@@ -106,6 +106,19 @@ export const Footer: React.FC<FooterProps> = ({ settings: propSettings, compact 
           </div>
 
           <div className="flex flex-wrap items-center justify-center gap-3.5 sm:gap-6">
+            <Link
+              to="/transit"
+              className="text-[10px] sm:text-xs text-amber-400 hover:text-amber-300 uppercase tracking-[0.15em] font-bold transition-colors duration-300 flex items-center gap-1.5"
+            >
+              <Clock className="w-3.5 h-3.5 text-amber-400" />
+              Booking Transit
+            </Link>
+            <Link
+              to="/pesanan-transit"
+              className="text-[10px] sm:text-xs text-amber-300/90 hover:text-amber-200 uppercase tracking-[0.15em] font-semibold transition-colors duration-300"
+            >
+              Pesanan Transit
+            </Link>
             <Link
               to="/map"
               className="text-[10px] sm:text-xs text-emerald-400 hover:text-emerald-300 uppercase tracking-[0.15em] font-semibold transition-colors duration-300 flex items-center gap-1.5"
@@ -214,6 +227,19 @@ export const Footer: React.FC<FooterProps> = ({ settings: propSettings, compact 
 
         {/* Social & Policy Links */}
         <div className="flex flex-wrap items-center gap-4 sm:gap-6 order-1 md:order-2">
+          <Link
+            to="/transit"
+            className="text-[10px] sm:text-xs text-amber-400 hover:text-amber-300 uppercase tracking-[0.15em] font-bold transition-colors duration-300 flex items-center gap-1.5"
+          >
+            <Clock className="w-3.5 h-3.5 text-amber-400" />
+            Booking Transit
+          </Link>
+          <Link
+            to="/pesanan-transit"
+            className="text-[10px] sm:text-xs text-amber-300/90 hover:text-amber-200 uppercase tracking-[0.15em] font-semibold transition-colors duration-300"
+          >
+            Pesanan Transit
+          </Link>
           <Link
             to="/map"
             className="text-[10px] sm:text-xs text-emerald-400 hover:text-emerald-300 uppercase tracking-[0.15em] font-semibold transition-colors duration-300 flex items-center gap-1.5"

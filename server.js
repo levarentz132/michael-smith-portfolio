@@ -3405,6 +3405,58 @@ app.post('/api/transit/admin/login', async (req, res) => {
   }
 });
 
+// Local-only in-memory fallback when testing on a dev PC without local MySQL running
+const localTransitMemory = {
+  rooms: [
+    {
+      id: 101, branch_id: 1, branch_name: 'Cabang Greenville / Mangga', room_code: 'MG-101', room_status: 'available',
+      name: 'Transit Mangga 101', slug: 'transit-mangga-101', location: 'Greenville / Mangga, Jakarta Barat',
+      address: 'Jl. Mangga, Greenville, Jakarta Barat', room_type: 'Standard Transit', capacity: 2, size_sqm: 18,
+      price_3h: 120000, price_6h: 175000, price_12h: 240000, price_24h: 320000,
+      image: 'https://images.unsplash.com/photo-1618773928121-c32242e63f39?auto=format&fit=crop&w=1000&q=80',
+      images: [], facilities: ['AC', 'WiFi Cepat', 'Smart TV', 'Water Heater', 'Kamar Mandi Dalam'],
+      description: 'Kamar transit bersih & privat di Cabang Greenville / Mangga.',
+      whatsapp_number: '6281234567890', is_available: true, is_featured: true, sort_order: 1,
+    },
+    {
+      id: 102, branch_id: 1, branch_name: 'Cabang Greenville / Mangga', room_code: 'MG-102', room_status: 'available',
+      name: 'Transit Mangga 102', slug: 'transit-mangga-102', location: 'Greenville / Mangga, Jakarta Barat',
+      address: 'Jl. Mangga, Greenville, Jakarta Barat', room_type: 'Standard Transit', capacity: 2, size_sqm: 18,
+      price_3h: 120000, price_6h: 175000, price_12h: 240000, price_24h: 320000,
+      image: 'https://images.unsplash.com/photo-1590490360182-c33d57733427?auto=format&fit=crop&w=1000&q=80',
+      images: [], facilities: ['AC', 'WiFi Cepat', 'Smart TV', 'Water Heater'],
+      description: 'Kamar transit nyaman di Cabang Greenville / Mangga.',
+      whatsapp_number: '6281234567890', is_available: true, is_featured: false, sort_order: 2,
+    },
+    {
+      id: 201, branch_id: 4, branch_name: 'Cabang Palembang', room_code: 'PLB-A101', room_status: 'available',
+      name: 'Transit Palembang A101', slug: 'transit-palembang-a101', location: 'Palembang',
+      address: 'Highlanderstay Cabang Palembang', room_type: 'Standard Transit', capacity: 2, size_sqm: 18,
+      price_3h: 110000, price_6h: 160000, price_12h: 220000, price_24h: 290000,
+      image: 'https://images.unsplash.com/photo-1566665797739-1674de7a421a?auto=format&fit=crop&w=1000&q=80',
+      images: [], facilities: ['AC', 'WiFi Cepat', 'Smart TV', 'Water Heater'],
+      description: 'Kamar transit nyaman di Cabang Palembang.',
+      whatsapp_number: '6281234567890', is_available: true, is_featured: true, sort_order: 3,
+    },
+    {
+      id: 202, branch_id: 4, branch_name: 'Cabang Palembang', room_code: 'PLB-B103', room_status: 'available',
+      name: 'Transit Palembang B103', slug: 'transit-palembang-b103', location: 'Palembang',
+      address: 'Highlanderstay Cabang Palembang', room_type: 'Standard Transit', capacity: 2, size_sqm: 18,
+      price_3h: 110000, price_6h: 160000, price_12h: 220000, price_24h: 290000,
+      image: 'https://images.unsplash.com/photo-1582719478250-c89cae4dc85b?auto=format&fit=crop&w=1000&q=80',
+      images: [], facilities: ['AC', 'WiFi Cepat', 'Smart TV', 'Water Heater'],
+      description: 'Kamar transit nyaman di Cabang Palembang.',
+      whatsapp_number: '6281234567890', is_available: true, is_featured: false, sort_order: 4,
+    },
+  ],
+  bookings: [],
+  nextBookingId: 1,
+};
+
+function isDbConnRefused(err) {
+  return err?.code === 'ECONNREFUSED' || err?.errno === -4078;
+}
+
 // GET Public Transit Rooms (or branch-scoped rooms for dashboard if includeAll=1)
 app.get('/api/transit/rooms', async (req, res) => {
   try {
@@ -3438,6 +3490,9 @@ app.get('/api/transit/rooms', async (req, res) => {
     );
     res.json(rows.map(formatTransitRoomRow));
   } catch (err) {
+    if (isDbConnRefused(err)) {
+      return res.json(localTransitMemory.rooms);
+    }
     console.error('Error in GET /api/transit/rooms:', err);
     res.status(500).json({ error: 'Gagal memuat daftar kamar transit.' });
   }
@@ -3583,27 +3638,42 @@ app.delete('/api/transit/rooms/:id', requireTransitAdmin, requireTransitManager,
 app.post('/api/transit/bookings', async (req, res) => {
   try {
     const {
-      room_id, guest_name, guest_phone, guest_email,
+      room_id, guest_name, guest_phone, guest_email, guest_id_number,
       duration_hours, check_in_date, check_in_time,
       payment_method, notes
     } = req.body;
 
     const validDurations = [3, 6, 12, 24];
     const dur = Number(duration_hours);
+    const cleanNik = String(guest_id_number || '').replace(/\D/g, '');
     if (!room_id || !guest_name || !guest_phone || !validDurations.includes(dur) || !check_in_date || !check_in_time) {
       return res.status(400).json({ error: 'Mohon lengkapi nama, nomor WhatsApp, kamar, paket durasi (3/6/12/24 jam), dan jadwal check-in.' });
     }
-
-    const [roomRows] = await pool.query('SELECT * FROM transit_rooms WHERE id = ? LIMIT 1', [Number(room_id)]);
-    if (roomRows.length === 0) {
-      return res.status(404).json({ error: 'Kamar transit tidak ditemukan.' });
+    if (cleanNik.length !== 16) {
+      return res.status(400).json({ error: 'NIK KTP wajib diisi lengkap 16 digit angka.' });
     }
-    const room = formatTransitRoomRow(roomRows[0]);
+
+    let room = null;
+    let pricingRules = [];
+    let useMemory = false;
+    try {
+      const [roomRows] = await pool.query('SELECT * FROM transit_rooms WHERE id = ? LIMIT 1', [Number(room_id)]);
+      if (roomRows.length === 0) {
+        return res.status(404).json({ error: 'Kamar transit tidak ditemukan.' });
+      }
+      room = formatTransitRoomRow(roomRows[0]);
+      const [rulesRows] = await pool.query('SELECT * FROM transit_pricing_rules WHERE is_active = 1');
+      pricingRules = rulesRows;
+    } catch (dbErr) {
+      if (!isDbConnRefused(dbErr)) throw dbErr;
+      useMemory = true;
+      room = localTransitMemory.rooms.find((r) => r.id === Number(room_id)) || null;
+      if (!room) return res.status(404).json({ error: 'Kamar transit tidak ditemukan.' });
+    }
     if (!room.is_available) {
       return res.status(409).json({ error: 'Maaf, kamar transit ini sedang tidak tersedia.' });
     }
 
-    const [pricingRules] = await pool.query('SELECT * FROM transit_pricing_rules WHERE is_active = 1');
     const resolvedPrice = resolveDynamicTransitPrice(room, dur, check_in_date, check_in_time, pricingRules);
     const amount = Number(resolvedPrice.price || 0);
     if (amount <= 0) {
@@ -3626,12 +3696,43 @@ app.post('/api/transit/bookings', async (req, res) => {
     const dateTag = String(check_in_date).replace(/-/g, '');
     const randTag = Math.random().toString(36).substring(2, 6).toUpperCase();
     const reference = `TRS-${dateTag}-${randTag}`;
-    const method = payment_method || 'whatsapp';
+    const method = payment_method || 'doku';
+
+    if (useMemory) {
+      const memBooking = {
+        id: localTransitMemory.nextBookingId++,
+        reference,
+        room_id: room.id,
+        room_name: room.name,
+        location: room.location,
+        guest_name: String(guest_name).trim(),
+        guest_phone: String(guest_phone).trim(),
+        guest_email: guest_email ? String(guest_email).trim() : null,
+        guest_id_number: cleanNik,
+        duration_hours: dur,
+        check_in_date: String(check_in_date),
+        check_in_time: String(check_in_time),
+        check_out_at: checkOutAt,
+        amount,
+        payment_method: method,
+        payment_status: 'unpaid',
+        status: 'pending',
+        source: 'website',
+        notes: notes ? String(notes).trim() : null,
+        created_at: new Date().toISOString(),
+      };
+      localTransitMemory.bookings.unshift(memBooking);
+      return res.status(201).json({
+        success: true,
+        booking: memBooking,
+        whatsapp_number: room.whatsapp_number || '6281234567890',
+      });
+    }
 
     const [result] = await pool.query(
       `INSERT INTO transit_bookings
-        (reference, room_id, room_name, location, guest_name, guest_phone, guest_email, duration_hours, check_in_date, check_in_time, check_out_at, amount, payment_method, payment_status, status, notes)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unpaid', 'pending', ?)`,
+        (reference, room_id, room_name, location, guest_name, guest_phone, guest_email, guest_id_number, duration_hours, check_in_date, check_in_time, check_out_at, amount, payment_method, payment_status, status, notes)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unpaid', 'pending', ?)`,
       [
         reference,
         room.id,
@@ -3640,6 +3741,7 @@ app.post('/api/transit/bookings', async (req, res) => {
         String(guest_name).trim(),
         String(guest_phone).trim(),
         guest_email ? String(guest_email).trim() : null,
+        cleanNik,
         dur,
         String(check_in_date),
         String(check_in_time),
@@ -3659,6 +3761,644 @@ app.post('/api/transit/bookings', async (req, res) => {
   } catch (err) {
     console.error('Error in POST /api/transit/bookings:', err);
     res.status(500).json({ error: 'Gagal menyimpan pesanan transit.' });
+  }
+});
+
+// ==================== TRANSIT WHATSAPP OTP AUTHENTICATION ====================
+const transitWaOtpStore = new Map(); // normalizedPhone -> { code, expiresAt, lastSentAt, attempts }
+
+function normalizeWaPhone(raw) {
+  let digits = String(raw || '').replace(/\D/g, '');
+  if (digits.startsWith('0')) digits = '62' + digits.slice(1);
+  if (digits.startsWith('8')) digits = '62' + digits;
+  return digits;
+}
+
+function signWaVerifiedToken(phone) {
+  const payload = Buffer.from(
+    JSON.stringify({ phone, verified: true, iat: Date.now(), exp: Date.now() + 24 * 60 * 60 * 1000 })
+  ).toString('base64url');
+  const secret = process.env.JWT_SECRET || process.env.OPENKOS_API_SECRET || 'hs_transit_wa_secret_2026';
+  const sig = crypto.createHmac('sha256', secret).update(payload).digest('base64url');
+  return `${payload}.${sig}`;
+}
+
+// POST Send 6-digit OTP to WhatsApp (Fonnte / Wablas / Custom Gateway / Local Sandbox fallback)
+app.post('/api/transit/whatsapp/send-otp', async (req, res) => {
+  try {
+    const rawPhone = String(req.body?.phone || '').trim();
+    const phone = normalizeWaPhone(rawPhone);
+    if (!phone || phone.length < 10 || phone.length > 15) {
+      return res.status(400).json({ error: 'Nomor WhatsApp tidak valid. Contoh: 081234567890' });
+    }
+
+    const now = Date.now();
+    const existing = transitWaOtpStore.get(phone);
+    if (existing && now - existing.lastSentAt < 30 * 1000) {
+      const waitSec = Math.ceil((30 * 1000 - (now - existing.lastSentAt)) / 1000);
+      return res.status(429).json({ error: `Tunggu ${waitSec} detik sebelum meminta kode OTP baru.` });
+    }
+
+    const code = String(crypto.randomInt(100000, 999999));
+    transitWaOtpStore.set(phone, {
+      code,
+      expiresAt: now + 5 * 60 * 1000, // 5 minutes
+      lastSentAt: now,
+      attempts: 0,
+    });
+
+    const messageText = `Kode OTP verifikasi WhatsApp Highlanderstay Transit Anda adalah: *${code}*\n\nBerlaku selama 5 menit. Jangan berikan kode ini kepada siapa pun.`;
+    let deliveryChannel = 'sandbox_local';
+
+    // Optional real WhatsApp Gateway integration (Fonnte / Wablas / Generic)
+    const fonnteToken = String(process.env.FONNTE_TOKEN || '').trim();
+    const waWebhookUrl = String(process.env.WA_GATEWAY_URL || '').trim();
+    const waGatewayToken = String(process.env.WA_GATEWAY_TOKEN || '').trim();
+
+    if (fonnteToken) {
+      try {
+        const fRes = await fetch('https://api.fonnte.com/send', {
+          method: 'POST',
+          headers: {
+            Authorization: fonnteToken,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify({ target: phone, message: messageText }),
+        });
+        if (fRes.ok) deliveryChannel = 'fonnte_whatsapp';
+      } catch (gwErr) {
+        console.warn('[Transit WA OTP Fonnte Warning]', gwErr.message);
+      }
+    } else if (waWebhookUrl) {
+      try {
+        const headers = { 'Content-Type': 'application/json' };
+        if (waGatewayToken) headers['Authorization'] = `Bearer ${waGatewayToken}`;
+        const gRes = await fetch(waWebhookUrl, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ phone, message: messageText, code }),
+        });
+        if (gRes.ok) deliveryChannel = 'custom_whatsapp_gateway';
+      } catch (gwErr) {
+        console.warn('[Transit WA OTP Gateway Warning]', gwErr.message);
+      }
+    }
+
+    console.log(`[Transit WA OTP] phone=${phone} code=${code} channel=${deliveryChannel}`);
+
+    const isSandbox = deliveryChannel === 'sandbox_local' && process.env.NODE_ENV !== 'production';
+    res.json({
+      success: true,
+      phone,
+      channel: deliveryChannel,
+      expires_in_seconds: 300,
+      message:
+        deliveryChannel === 'sandbox_local'
+          ? 'Mode Testing Lokal: Kode OTP WhatsApp berhasil dibuat.'
+          : `Kode OTP 6 digit telah dikirim ke WhatsApp +${phone}.`,
+      ...(isSandbox ? { debug_otp: code } : {}),
+    });
+  } catch (err) {
+    console.error('Error in POST /api/transit/whatsapp/send-otp:', err);
+    res.status(500).json({ error: 'Gagal mengirim kode OTP WhatsApp.' });
+  }
+});
+
+// POST Verify 6-digit WhatsApp OTP
+app.post('/api/transit/whatsapp/verify-otp', async (req, res) => {
+  try {
+    const phone = normalizeWaPhone(req.body?.phone);
+    const code = String(req.body?.code || '').replace(/\D/g, '').trim();
+    if (!phone || code.length !== 6) {
+      return res.status(400).json({ error: 'Nomor WhatsApp dan kode OTP 6 digit wajib diisi.' });
+    }
+
+    const record = transitWaOtpStore.get(phone);
+    if (!record) {
+      return res.status(400).json({ error: 'Kode OTP tidak ditemukan atau sudah digunakan. Silakan kirim ulang OTP.' });
+    }
+    if (Date.now() > record.expiresAt) {
+      transitWaOtpStore.delete(phone);
+      return res.status(400).json({ error: 'Kode OTP sudah kadaluarsa. Silakan minta kode baru.' });
+    }
+    if (record.attempts >= 5) {
+      transitWaOtpStore.delete(phone);
+      return res.status(429).json({ error: 'Terlalu banyak percobaan salah. Silakan kirim ulang kode OTP.' });
+    }
+
+    if (record.code !== code) {
+      record.attempts += 1;
+      return res.status(400).json({ error: 'Kode OTP salah. Periksa kembali kode 6 digit Anda.' });
+    }
+
+    transitWaOtpStore.delete(phone);
+    const waToken = signWaVerifiedToken(phone);
+    res.json({
+      success: true,
+      phone,
+      phone_verified: true,
+      phone_verified_at: new Date().toISOString(),
+      wa_verified_token: waToken,
+      message: 'Nomor WhatsApp berhasil diverifikasi!',
+    });
+  } catch (err) {
+    console.error('Error in POST /api/transit/whatsapp/verify-otp:', err);
+    res.status(500).json({ error: 'Gagal memverifikasi kode OTP WhatsApp.' });
+  }
+});
+
+// GET User's Own Transit Bookings (matched by normalized WhatsApp phone and/or email)
+app.get('/api/transit/my-bookings', async (req, res) => {
+  try {
+    const rawPhone = String(req.query.phone || '').trim();
+    const rawEmail = String(req.query.email || '').trim().toLowerCase();
+    const phoneDigits = rawPhone.replace(/\D/g, '');
+    const phoneTail = phoneDigits.length >= 8 ? phoneDigits.slice(-9) : phoneDigits;
+
+    if (!phoneTail && !rawEmail) {
+      return res.json([]);
+    }
+
+    try {
+      const conditions = [];
+      const params = [];
+      if (phoneTail) {
+        conditions.push("REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(guest_phone, ''), '+', ''), '-', ''), ' ', ''), '.', '') LIKE ?");
+        params.push(`%${phoneTail}`);
+      }
+      if (rawEmail) {
+        conditions.push('LOWER(COALESCE(guest_email, "")) = ?');
+        params.push(rawEmail);
+      }
+      const [rows] = await pool.query(
+        `SELECT * FROM transit_bookings WHERE ${conditions.join(' OR ')} ORDER BY created_at DESC LIMIT 100`,
+        params
+      );
+      return res.json(rows);
+    } catch (dbErr) {
+      if (!isDbConnRefused(dbErr)) throw dbErr;
+      const filtered = localTransitMemory.bookings.filter((b) => {
+        const bDigits = String(b.guest_phone || '').replace(/\D/g, '');
+        const matchPhone = phoneTail && bDigits.endsWith(phoneTail);
+        const matchEmail = rawEmail && String(b.guest_email || '').toLowerCase() === rawEmail;
+        return Boolean(matchPhone || matchEmail);
+      });
+      return res.json(filtered);
+    }
+  } catch (err) {
+    console.error('Error in GET /api/transit/my-bookings:', err);
+    res.status(500).json({ error: 'Gagal memuat riwayat pesanan transit Anda.' });
+  }
+});
+
+// ==================== TRANSIT DOKU CHECKOUT (SANDBOX & PRODUCTION) ====================
+
+function getDokuConfig() {
+  const clientId = String(process.env.DOKU_CLIENT_ID || '').trim();
+  const secretKey = String(process.env.DOKU_SECRET_KEY || '').trim();
+  const env = String(process.env.DOKU_ENV || 'sandbox').trim().toLowerCase();
+  const baseUrl = env === 'production' ? 'https://api.doku.com' : 'https://api-sandbox.doku.com';
+  return {
+    clientId,
+    secretKey,
+    env,
+    baseUrl,
+    isConfigured: Boolean(clientId && secretKey),
+  };
+}
+
+function buildDokuSignature({ clientId, secretKey, requestId, timestamp, targetPath, bodyString }) {
+  let digest = '';
+  let component = `Client-Id:${clientId}\nRequest-Id:${requestId}\nRequest-Timestamp:${timestamp}\nRequest-Target:${targetPath}`;
+  if (typeof bodyString === 'string') {
+    digest = crypto.createHash('sha256').update(bodyString, 'utf8').digest('base64');
+    component += `\nDigest:${digest}`;
+  }
+  const hmac = crypto.createHmac('sha256', secretKey).update(component, 'utf8').digest('base64');
+  return {
+    signature: `HMACSHA256=${hmac}`,
+    digest,
+  };
+}
+
+async function findTransitBookingByRef(reference) {
+  try {
+    const [rows] = await pool.query('SELECT * FROM transit_bookings WHERE reference = ? LIMIT 1', [reference]);
+    return { booking: rows[0] || null, useMemory: false };
+  } catch (err) {
+    if (!isDbConnRefused(err)) throw err;
+    const found = localTransitMemory.bookings.find((b) => b.reference === reference) || null;
+    return { booking: found, useMemory: true };
+  }
+}
+
+async function updateTransitBookingPaymentByRef(reference, { payment_status, status, payment_method }, useMemory) {
+  if (useMemory) {
+    const b = localTransitMemory.bookings.find((x) => x.reference === reference);
+    if (!b) return null;
+    if (payment_status) b.payment_status = payment_status;
+    if (status) b.status = status;
+    if (payment_method) b.payment_method = payment_method;
+    return b;
+  }
+  const fields = [];
+  const vals = [];
+  if (payment_status) { fields.push('payment_status = ?'); vals.push(payment_status); }
+  if (status) { fields.push('status = ?'); vals.push(status); }
+  if (payment_method) { fields.push('payment_method = ?'); vals.push(payment_method); }
+  if (fields.length > 0) {
+    vals.push(reference);
+    await pool.query(`UPDATE transit_bookings SET ${fields.join(', ')} WHERE reference = ?`, vals);
+  }
+  const [rows] = await pool.query('SELECT * FROM transit_bookings WHERE reference = ? LIMIT 1', [reference]);
+  return rows[0] || null;
+}
+
+// GET Public Active Pricing Rules (for live price display on /transit)
+app.get('/api/transit/pricing-rules/public', async (req, res) => {
+  try {
+    const [rows] = await pool.query(
+      'SELECT * FROM transit_pricing_rules WHERE is_active = 1 ORDER BY priority DESC, id DESC'
+    );
+    res.json(rows.map((r) => ({ ...r, is_active: Boolean(r.is_active) })));
+  } catch (err) {
+    if (isDbConnRefused(err)) {
+      return res.json([]);
+    }
+    console.error('Error in GET /api/transit/pricing-rules/public:', err);
+    res.status(500).json({ error: 'Gagal memuat aturan harga transit.' });
+  }
+});
+
+// POST Create DOKU Checkout Session for a Transit Booking
+app.post('/api/transit/bookings/:reference/doku-checkout', async (req, res) => {
+  try {
+    const reference = String(req.params.reference || '').trim();
+    if (!reference) {
+      return res.status(400).json({ error: 'Referensi booking wajib diisi.' });
+    }
+
+    const { booking, useMemory } = await findTransitBookingByRef(reference);
+    if (!booking) {
+      return res.status(404).json({ error: 'Pesanan transit tidak ditemukan.' });
+    }
+    if (booking.payment_status === 'paid') {
+      return res.json({ success: true, already_paid: true, booking });
+    }
+
+    const doku = getDokuConfig();
+    const originHeader = req.headers.origin || '';
+    const callbackBase = String(process.env.DOKU_CALLBACK_BASE_URL || originHeader || 'http://localhost:5173').replace(/\/$/, '');
+    const returnUrl = `${callbackBase}/transit?payment_return=1&reference=${encodeURIComponent(booking.reference)}`;
+    const cancelUrl = `${callbackBase}/transit?payment_return=1&cancelled=1&reference=${encodeURIComponent(booking.reference)}`;
+
+    // Real DOKU Checkout v1 API (Sandbox or Production) when DOKU_CLIENT_ID & DOKU_SECRET_KEY are set
+    if (doku.isConfigured) {
+      const targetPath = '/checkout/v1/payment';
+      const requestId = `REQ-${booking.reference}-${Date.now()}`;
+      const timestamp = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+      const amountInt = Math.round(Number(booking.amount || 0));
+      const cleanPhone = String(booking.guest_phone || '08123456789').replace(/[^0-9]/g, '') || '08123456789';
+
+      const payload = {
+        order: {
+          amount: amountInt,
+          invoice_number: booking.reference,
+          currency: 'IDR',
+          callback_url: returnUrl,
+          callback_url_cancel: cancelUrl,
+          language: 'ID',
+          auto_redirect: true,
+          disable_retry_payment: false,
+          line_items: [
+            {
+              id: `TRANSIT-${booking.room_id || booking.id}`,
+              name: `${booking.room_name} (${booking.duration_hours} Jam)`.slice(0, 100),
+              quantity: 1,
+              price: amountInt,
+            },
+          ],
+        },
+        payment: {
+          payment_due_date: 60,
+        },
+        customer: {
+          id: `GUEST-${booking.id}`,
+          name: String(booking.guest_name || 'Tamu Transit').slice(0, 50),
+          email: booking.guest_email || 'guest@highlanderstay.com',
+          phone: cleanPhone,
+          country: 'ID',
+        },
+      };
+
+      const bodyString = JSON.stringify(payload);
+      const { signature } = buildDokuSignature({
+        clientId: doku.clientId,
+        secretKey: doku.secretKey,
+        requestId,
+        timestamp,
+        targetPath,
+        bodyString,
+      });
+
+      const dokuRes = await fetch(`${doku.baseUrl}${targetPath}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Client-Id': doku.clientId,
+          'Request-Id': requestId,
+          'Request-Timestamp': timestamp,
+          'Signature': signature,
+        },
+        body: bodyString,
+      });
+
+      const dokuData = await dokuRes.json().catch(() => null);
+      if (!dokuRes.ok || !dokuData?.response?.payment?.url) {
+        console.error('[DOKU Transit Checkout Error]', dokuRes.status, dokuData);
+        return res.status(502).json({
+          error: dokuData?.error?.message || dokuData?.message || `DOKU Checkout gagal (HTTP ${dokuRes.status}). Periksa DOKU_CLIENT_ID & DOKU_SECRET_KEY.`,
+          doku_response: dokuData,
+        });
+      }
+
+      await updateTransitBookingPaymentByRef(booking.reference, { payment_method: 'doku' }, useMemory);
+
+      return res.json({
+        success: true,
+        mode: doku.env,
+        payment_url: dokuData.response.payment.url,
+        reference: booking.reference,
+        amount: amountInt,
+        booking,
+      });
+    }
+
+    // Local Sandbox Simulator fallback (when DOKU_CLIENT_ID / DOKU_SECRET_KEY are not yet in .env)
+    const simulatorUrl = `/api/transit/doku/sandbox-checkout/${encodeURIComponent(booking.reference)}?return_url=${encodeURIComponent(returnUrl)}&cancel_url=${encodeURIComponent(cancelUrl)}`;
+    await updateTransitBookingPaymentByRef(booking.reference, { payment_method: 'doku_sandbox' }, useMemory);
+
+    return res.json({
+      success: true,
+      mode: 'local_simulator',
+      payment_url: simulatorUrl,
+      reference: booking.reference,
+      amount: Number(booking.amount || 0),
+      booking,
+    });
+  } catch (err) {
+    console.error('Error in POST /api/transit/bookings/:reference/doku-checkout:', err);
+    res.status(500).json({ error: 'Gagal membuat sesi pembayaran DOKU.' });
+  }
+});
+
+// GET Built-in DOKU Sandbox Checkout Simulator Page (for local testing before DOKU credentials are added)
+app.get('/api/transit/doku/sandbox-checkout/:reference', async (req, res) => {
+  try {
+    const doku = getDokuConfig();
+    if (doku.env === 'production') {
+      return res.status(403).send('Sandbox simulator disabled in production.');
+    }
+    const reference = String(req.params.reference || '').trim();
+    const returnUrl = String(req.query.return_url || '/transit');
+    const cancelUrl = String(req.query.cancel_url || '/transit');
+
+    const { booking: b } = await findTransitBookingByRef(reference);
+    if (!b) {
+      return res.status(404).send('Booking tidak ditemukan.');
+    }
+    const amountFormatted = `Rp ${Number(b.amount || 0).toLocaleString('id-ID')}`;
+
+    res.setHeader('Content-Type', 'text/html; charset=utf-8');
+    res.send(`<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DOKU Checkout Sandbox — ${b.reference}</title>
+  <style>
+    * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; }
+    body { margin: 0; min-height: 100vh; background: #0b1020; color: #f8fafc; display: flex; align-items: center; justify-content: center; padding: 20px; }
+    .card { width: 100%; max-width: 460px; background: #12192e; border: 1px solid rgba(255,255,255,0.12); border-radius: 20px; overflow: hidden; box-shadow: 0 24px 60px rgba(0,0,0,0.45); }
+    .hdr { background: linear-gradient(135deg, #e11d48, #be123c); padding: 18px 22px; display: flex; justify-content: space-between; align-items: center; }
+    .hdr h1 { margin: 0; font-size: 17px; font-weight: 900; letter-spacing: 0.4px; }
+    .badge { background: rgba(0,0,0,0.28); padding: 4px 10px; border-radius: 999px; font-size: 11px; font-weight: 700; }
+    .body { padding: 22px; }
+    .summary { background: rgba(0,0,0,0.3); border: 1px solid rgba(255,255,255,0.08); border-radius: 14px; padding: 14px; margin-bottom: 18px; font-size: 13px; }
+    .row { display: flex; justify-content: space-between; margin: 6px 0; color: #cbd5e1; }
+    .row strong { color: #fff; }
+    .total { border-top: 1px solid rgba(255,255,255,0.1); margin-top: 10px; padding-top: 10px; font-size: 16px; }
+    .total strong { color: #fbbf24; font-size: 18px; }
+    .channels { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 18px; }
+    .ch { background: rgba(255,255,255,0.05); border: 1px solid rgba(255,255,255,0.12); border-radius: 12px; padding: 10px 12px; color: #e2e8f0; cursor: pointer; font-size: 12px; font-weight: 700; text-align: left; }
+    .ch.active { border-color: #fbbf24; background: rgba(251,191,36,0.15); color: #fde68a; }
+    .btn { width: 100%; padding: 13px; border: none; border-radius: 12px; font-weight: 800; font-size: 13px; cursor: pointer; margin-bottom: 8px; }
+    .btn-pay { background: #10b981; color: #052e16; }
+    .btn-pay:hover { background: #34d399; }
+    .btn-cancel { background: rgba(255,255,255,0.08); color: #cbd5e1; }
+    .note { font-size: 11px; color: #94a3b8; text-align: center; margin-top: 10px; line-height: 1.5; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="hdr">
+      <h1>DOKU Checkout</h1>
+      <span class="badge">SANDBOX SIMULATOR</span>
+    </div>
+    <div class="body">
+      <div class="summary">
+        <div class="row"><span>Invoice</span><strong>${b.reference}</strong></div>
+        <div class="row"><span>Kamar</span><strong>${b.room_name} (${b.duration_hours} Jam)</strong></div>
+        <div class="row"><span>Tamu</span><strong>${b.guest_name}</strong></div>
+        <div class="row"><span>Check-In</span><strong>${b.check_in_date} ${b.check_in_time}</strong></div>
+        <div class="row total"><span>Total Bayar</span><strong>${amountFormatted}</strong></div>
+      </div>
+
+      <div style="font-size:12px;font-weight:700;color:#94a3b8;margin-bottom:8px;">Pilih Channel Pembayaran Simulasi:</div>
+      <div class="channels" id="channels">
+        <button type="button" class="ch active" data-ch="qris">QRIS (Instan)</button>
+        <button type="button" class="ch" data-ch="bca_va">BCA Virtual Account</button>
+        <button type="button" class="ch" data-ch="mandiri_va">Mandiri VA</button>
+        <button type="button" class="ch" data-ch="ewallet">OVO / DANA / ShopeePay</button>
+      </div>
+
+      <button type="button" class="btn btn-pay" id="payBtn">Simulasi Bayar Sukses (PAID)</button>
+      <button type="button" class="btn btn-cancel" id="cancelBtn">Batalkan &amp; Kembali</button>
+
+      <p class="note">
+        Mode Simulator Lokal aktif karena <code>DOKU_CLIENT_ID</code> &amp; <code>DOKU_SECRET_KEY</code> belum diisi di <code>.env</code>.<br/>
+        Isi kredensial DOKU Sandbox di <code>.env</code> untuk langsung terhubung ke <code>api-sandbox.doku.com</code>.
+      </p>
+    </div>
+  </div>
+  <script>
+    let selectedChannel = 'qris';
+    document.querySelectorAll('.ch').forEach(btn => {
+      btn.addEventListener('click', () => {
+        document.querySelectorAll('.ch').forEach(b => b.classList.remove('active'));
+        btn.classList.add('active');
+        selectedChannel = btn.dataset.ch;
+      });
+    });
+    document.getElementById('payBtn').addEventListener('click', async () => {
+      const btn = document.getElementById('payBtn');
+      btn.disabled = true;
+      btn.textContent = 'Memverifikasi pembayaran...';
+      try {
+        const r = await fetch('/api/transit/doku/sandbox-complete/${encodeURIComponent(b.reference)}', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ channel: selectedChannel })
+        });
+        if (!r.ok) throw new Error('Gagal konfirmasi');
+        window.location.href = ${JSON.stringify(returnUrl)};
+      } catch (e) {
+        alert('Gagal mensimulasikan pembayaran: ' + e.message);
+        btn.disabled = false;
+        btn.textContent = 'Simulasi Bayar Sukses (PAID)';
+      }
+    });
+    document.getElementById('cancelBtn').addEventListener('click', () => {
+      window.location.href = ${JSON.stringify(cancelUrl)};
+    });
+  </script>
+</body>
+</html>`);
+  } catch (err) {
+    console.error('Error in GET /api/transit/doku/sandbox-checkout/:reference:', err);
+    res.status(500).send('Terjadi kesalahan pada simulator DOKU.');
+  }
+});
+
+// POST Complete Local Sandbox Payment
+app.post('/api/transit/doku/sandbox-complete/:reference', async (req, res) => {
+  try {
+    const doku = getDokuConfig();
+    if (doku.env === 'production') {
+      return res.status(403).json({ error: 'Sandbox completion disabled in production.' });
+    }
+    const reference = String(req.params.reference || '').trim();
+    const channel = String(req.body?.channel || 'qris').trim().toLowerCase().replace(/[^a-z0-9_]/g, '');
+    const { booking, useMemory } = await findTransitBookingByRef(reference);
+    if (!booking) {
+      return res.status(404).json({ error: 'Booking tidak ditemukan.' });
+    }
+    const nextStatus = booking.status === 'pending' ? 'confirmed' : booking.status;
+    const updated = await updateTransitBookingPaymentByRef(
+      reference,
+      { payment_status: 'paid', status: nextStatus, payment_method: `doku_${channel || 'qris'}` },
+      useMemory
+    );
+    res.json({ success: true, booking: updated });
+  } catch (err) {
+    console.error('Error in POST /api/transit/doku/sandbox-complete/:reference:', err);
+    res.status(500).json({ error: 'Gagal menyelesaikan simulasi pembayaran.' });
+  }
+});
+
+// POST Official DOKU Notification Webhook for Transit Bookings
+app.post('/api/transit/doku/webhook', async (req, res) => {
+  try {
+    const doku = getDokuConfig();
+    const invoiceNumber = String(req.body?.order?.invoice_number || '').trim();
+    const txStatus = String(req.body?.transaction?.status || '').trim().toUpperCase();
+    const channelId = String(req.body?.channel?.id || 'doku').trim().toLowerCase().replace(/[^a-z0-9_]/g, '_');
+
+    console.log('[DOKU Transit Webhook]', { invoiceNumber, txStatus, channelId });
+
+    if (doku.isConfigured && req.headers['signature']) {
+      const requestId = String(req.headers['request-id'] || '');
+      const timestamp = String(req.headers['request-timestamp'] || '');
+      const targetPath = '/api/transit/doku/webhook';
+      const { signature: expectedSig } = buildDokuSignature({
+        clientId: doku.clientId,
+        secretKey: doku.secretKey,
+        requestId,
+        timestamp,
+        targetPath,
+        bodyString: JSON.stringify(req.body || {}),
+      });
+      if (String(req.headers['signature']) !== expectedSig) {
+        console.warn('[DOKU Transit Webhook] Signature mismatch for', invoiceNumber);
+      }
+    }
+
+    if (invoiceNumber && txStatus === 'SUCCESS') {
+      const { booking, useMemory } = await findTransitBookingByRef(invoiceNumber);
+      if (booking) {
+        const nextStatus = booking.status === 'pending' ? 'confirmed' : booking.status;
+        await updateTransitBookingPaymentByRef(
+          invoiceNumber,
+          { payment_status: 'paid', status: nextStatus, payment_method: `doku_${channelId}` },
+          useMemory
+        );
+      }
+    }
+
+    res.status(200).json({ status: 'OK' });
+  } catch (err) {
+    console.error('Error in POST /api/transit/doku/webhook:', err);
+    res.status(500).json({ error: 'Webhook error' });
+  }
+});
+
+// GET Public Booking Status (auto-verifies with DOKU Status API when configured)
+app.get('/api/transit/bookings/:reference/status', async (req, res) => {
+  try {
+    const reference = String(req.params.reference || '').trim();
+    let { booking, useMemory } = await findTransitBookingByRef(reference);
+    if (!booking) {
+      return res.status(404).json({ error: 'Pesanan transit tidak ditemukan.' });
+    }
+    const doku = getDokuConfig();
+
+    // If still unpaid and real DOKU credentials are configured, query DOKU Order Status API directly
+    // (enables localhost testing without requiring a public webhook tunnel!)
+    if (booking.payment_status !== 'paid' && doku.isConfigured) {
+      try {
+        const targetPath = `/orders/v1/status/${encodeURIComponent(reference)}`;
+        const requestId = `CHK-${reference}-${Date.now()}`;
+        const timestamp = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+        const { signature } = buildDokuSignature({
+          clientId: doku.clientId,
+          secretKey: doku.secretKey,
+          requestId,
+          timestamp,
+          targetPath,
+        });
+        const statusRes = await fetch(`${doku.baseUrl}${targetPath}`, {
+          method: 'GET',
+          headers: {
+            'Client-Id': doku.clientId,
+            'Request-Id': requestId,
+            'Request-Timestamp': timestamp,
+            'Signature': signature,
+          },
+        });
+        const statusData = await statusRes.json().catch(() => null);
+        const txStatus = String(statusData?.transaction?.status || '').toUpperCase();
+        if (statusRes.ok && txStatus === 'SUCCESS') {
+          const channelId = String(statusData?.channel?.id || 'doku').toLowerCase().replace(/[^a-z0-9_]/g, '_');
+          const nextStatus = booking.status === 'pending' ? 'confirmed' : booking.status;
+          booking = await updateTransitBookingPaymentByRef(
+            reference,
+            { payment_status: 'paid', status: nextStatus, payment_method: `doku_${channelId}` },
+            useMemory
+          );
+        }
+      } catch (checkErr) {
+        console.warn('[DOKU Status Sync Warning]', checkErr.message);
+      }
+    }
+
+    res.json({
+      booking,
+      doku_configured: doku.isConfigured,
+      doku_mode: doku.isConfigured ? doku.env : 'local_simulator',
+    });
+  } catch (err) {
+    console.error('Error in GET /api/transit/bookings/:reference/status:', err);
+    res.status(500).json({ error: 'Gagal memeriksa status pembayaran.' });
   }
 });
 

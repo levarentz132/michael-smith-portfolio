@@ -59,6 +59,7 @@ import {
   isValidCheckoutUrl,
   loginTenant
 } from '../api';
+import { sendTransitWhatsappOtp, verifyTransitWhatsappOtp } from '../transitApi';
 import { Navbar } from './Navbar';
 import { Footer } from './Footer';
 import { LoginModal } from './LoginModal';
@@ -187,14 +188,31 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
   const [isUpdatingPersonalInfo, setIsUpdatingPersonalInfo] = useState(false);
   const [personalInfoUpdateMsg, setPersonalInfoUpdateMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
-  // Phone Verification State
+  // Phone Verification Popup Modal State
+  const [phoneVerifyModalOpen, setPhoneVerifyModalOpen] = useState(false);
+  const [verifyPhoneInput, setVerifyPhoneInput] = useState(session?.phone || '');
   const [isVerifyingPhone, setIsVerifyingPhone] = useState(false);
+  const [otpChannelMode, setOtpChannelMode] = useState<'openkos' | 'local'>('local');
+  const [debugOtpCode, setDebugOtpCode] = useState<string | null>(null);
   const [otpCode, setOtpCode] = useState('');
   const [otpError, setOtpError] = useState('');
   const [otpSuccess, setOtpSuccess] = useState('');
   const [isSendingOtp, setIsSendingOtp] = useState(false);
   const [isSubmittingOtp, setIsSubmittingOtp] = useState(false);
   const [otpCountdown, setOtpCountdown] = useState(0);
+
+  const openPhoneVerifyModal = () => {
+    setVerifyPhoneInput(session?.phone || verifyPhoneInput || '');
+    setOtpError('');
+    setOtpSuccess('');
+    setPhoneVerifyModalOpen(true);
+  };
+
+  useEffect(() => {
+    if (session?.phone) {
+      setVerifyPhoneInput((prev) => prev || session.phone || '');
+    }
+  }, [session?.phone]);
 
   // DOKU Jokul Checkout State
   const [dokuLoadingInvoiceId, setDokuLoadingInvoiceId] = useState<number | null>(null);
@@ -585,18 +603,42 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
 
   // Send WhatsApp OTP
   const handleSendOtp = async () => {
-    if (!session?.token) return;
+    if (!session) return;
+    const rawPhone = (verifyPhoneInput || session.phone || '').trim();
+    const cleanDigits = rawPhone.replace(/\D/g, '');
+    if (cleanDigits.length < 9 || cleanDigits.length > 15) {
+      setOtpError('Masukkan nomor WhatsApp yang valid terlebih dahulu (contoh: 081234567890).');
+      return;
+    }
+
     setOtpError('');
     setOtpSuccess('');
+    setDebugOtpCode(null);
     setIsSendingOtp(true);
     try {
-      const res = await sendPhoneOtp({
-        login: session.phone || session.email || '',
-        channel: 'whatsapp'
-      }, session.token);
+      // Try OpenKos WhatsApp OTP first when user has a token and phone already matches account
+      if (session.token && session.phone && session.phone.replace(/\D/g, '') === cleanDigits) {
+        try {
+          const res = await sendPhoneOtp({
+            login: rawPhone,
+            channel: 'whatsapp'
+          }, session.token);
+          setOtpChannelMode('openkos');
+          setIsVerifyingPhone(true);
+          setOtpSuccess(res.message || 'Kode OTP telah dikirimkan ke WhatsApp Anda.');
+          setOtpCountdown(60);
+          return;
+        } catch {
+          // Fall back to local/Transit WhatsApp OTP endpoint below
+        }
+      }
+
+      const res = await sendTransitWhatsappOtp(rawPhone);
+      setOtpChannelMode('local');
       setIsVerifyingPhone(true);
-      setOtpSuccess(res.message || 'Kode OTP telah dikirimkan ke WhatsApp Anda.');
-      setOtpCountdown(60);
+      setOtpSuccess(res.message || 'Kode OTP telah dikirim ke WhatsApp Anda.');
+      if (res.debug_otp) setDebugOtpCode(res.debug_otp);
+      setOtpCountdown(30);
     } catch (err: any) {
       setOtpError(err.message || 'Gagal mengirim kode OTP.');
     } finally {
@@ -607,8 +649,10 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
   // Verify WhatsApp OTP
   const handleVerifyOtp = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!session?.token) return;
-    if (!otpCode || otpCode.trim().length < 4) {
+    if (!session) return;
+    const rawPhone = (verifyPhoneInput || session.phone || '').trim();
+    const cleanCode = otpCode.replace(/\D/g, '').trim();
+    if (cleanCode.length !== 6) {
       setOtpError('Masukkan 6 digit kode OTP yang valid.');
       return;
     }
@@ -616,24 +660,47 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
     setIsSubmittingOtp(true);
     setOtpError('');
     try {
-      const { session: verifiedSession, response } = await verifyPhoneOtp({
-        login: session.phone || session.email || '',
-        code: otpCode.trim()
-      }, session.token);
+      let verifiedPhone = rawPhone;
+      let verifiedAt = new Date().toISOString();
+      let mergedSession: Partial<UserSession> = {};
 
-      setOtpSuccess(response.message || 'Nomor WhatsApp berhasil diverifikasi!');
+      if (otpChannelMode === 'openkos' && session.token) {
+        const { session: verifiedSession, response } = await verifyPhoneOtp({
+          login: rawPhone,
+          code: cleanCode,
+          channel: 'whatsapp'
+        }, session.token);
+        mergedSession = verifiedSession;
+        verifiedPhone = verifiedSession.phone || verifiedPhone;
+        verifiedAt = response.user?.phone_verified_at || verifiedAt;
+        setOtpSuccess(response.message || 'Nomor WhatsApp berhasil diverifikasi!');
+      } else {
+        const res = await verifyTransitWhatsappOtp(rawPhone, cleanCode);
+        verifiedPhone = res.phone || verifiedPhone;
+        verifiedAt = res.phone_verified_at || verifiedAt;
+        setOtpSuccess(res.message || 'Nomor WhatsApp berhasil diverifikasi!');
+        if (session.token) {
+          updateTenantProfile({ phone: verifiedPhone }, session.token).catch(() => {});
+        }
+      }
+
       const updated: UserSession = {
         ...session,
-        ...verifiedSession,
-        token: session.token || verifiedSession.token,
+        ...mergedSession,
+        phone: verifiedPhone,
+        token: session.token || mergedSession.token || '',
         phone_verified: true,
-        phone_verified_at: response.user?.phone_verified_at || new Date().toISOString()
+        phone_verified_at: verifiedAt
       };
       onSessionUpdate(updated);
       localStorage.setItem('userSession', JSON.stringify(updated));
+      setEditPhone(verifiedPhone);
+      setDebugOtpCode(null);
+      setOtpCode('');
       setTimeout(() => {
         setIsVerifyingPhone(false);
-      }, 1500);
+        setPhoneVerifyModalOpen(false);
+      }, 1000);
     } catch (err: any) {
       setOtpError(err.message || 'Kode OTP salah atau telah kadaluarsa.');
     } finally {
@@ -782,6 +849,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
         onNavClick={(sec) => {
           if (sec === 'home') navigate('/');
           else if (sec === 'work' || sec === 'katalog') navigate('/katalog');
+          else if (sec === 'transit') navigate('/transit');
           else if (sec === 'map') navigate('/map');
           else if (sec === 'resort') navigate('/resort');
           else if (sec === 'cart') navigate('/cart');
@@ -990,10 +1058,7 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                       ) : (
                         <button
                           type="button"
-                          onClick={() => {
-                            setActiveTab('profile');
-                            setIsVerifyingPhone(true);
-                          }}
+                          onClick={openPhoneVerifyModal}
                           className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-400 bg-amber-500/15 border border-amber-500/30 px-2 py-0.5 rounded-full hover:bg-amber-500/25 cursor-pointer"
                         >
                           <AlertTriangle size={11} />
@@ -1031,6 +1096,74 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                   </button>
                 </div>
               </div>
+            </div>
+
+            {/* Dedicated Dashboard Navigation Cards (Monthly Kos vs Transit) */}
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+              <button
+                type="button"
+                onClick={() => navigate('/pesanan-transit')}
+                className="p-3 rounded-2xl bg-gradient-to-br from-amber-500/15 to-amber-500/5 hover:from-amber-500/25 hover:to-amber-500/10 border border-amber-500/35 text-left transition-all active:scale-95 cursor-pointer"
+              >
+                <div className="flex items-center justify-between mb-1">
+                  <Clock size={16} className="text-amber-400" />
+                  <ChevronRight size={13} className="text-amber-400/70" />
+                </div>
+                <div className="text-xs font-black text-white">Pesanan Transit</div>
+                <p className="text-[10px] text-amber-200/80 mt-0.5">Booking 3–24 jam &amp; DOKU</p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => navigate('/sewa')}
+                className="p-3 rounded-2xl bg-slate-900/80 hover:bg-slate-800 border border-slate-800 text-left transition-all active:scale-95 cursor-pointer"
+              >
+                <div className="flex items-center justify-between mb-1">
+                  <Building2 size={16} className="text-sky-400" />
+                  <ChevronRight size={13} className="text-slate-500" />
+                </div>
+                <div className="text-xs font-bold text-white">Kos Bulanan</div>
+                <p className="text-[10px] text-slate-400 mt-0.5">Sewa kamar aktif</p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => navigate('/tagihan')}
+                className="p-3 rounded-2xl bg-slate-900/80 hover:bg-slate-800 border border-slate-800 text-left transition-all active:scale-95 cursor-pointer"
+              >
+                <div className="flex items-center justify-between mb-1">
+                  <Receipt size={16} className="text-emerald-400" />
+                  <ChevronRight size={13} className="text-slate-500" />
+                </div>
+                <div className="text-xs font-bold text-white">Tagihan Kos</div>
+                <p className="text-[10px] text-slate-400 mt-0.5">Invoice bulanan</p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => navigate('/komplain')}
+                className="p-3 rounded-2xl bg-slate-900/80 hover:bg-slate-800 border border-slate-800 text-left transition-all active:scale-95 cursor-pointer"
+              >
+                <div className="flex items-center justify-between mb-1">
+                  <Wrench size={16} className="text-purple-400" />
+                  <ChevronRight size={13} className="text-slate-500" />
+                </div>
+                <div className="text-xs font-bold text-white">Komplain</div>
+                <p className="text-[10px] text-slate-400 mt-0.5">Perbaikan fasilitas</p>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => navigate('/transit')}
+                className="col-span-2 sm:col-span-1 p-3 rounded-2xl bg-slate-900/80 hover:bg-slate-800 border border-slate-800 text-left transition-all active:scale-95 cursor-pointer"
+              >
+                <div className="flex items-center justify-between mb-1">
+                  <Sparkles size={16} className="text-amber-300" />
+                  <ChevronRight size={13} className="text-slate-500" />
+                </div>
+                <div className="text-xs font-bold text-white">Pesan Transit</div>
+                <p className="text-[10px] text-slate-400 mt-0.5">Cari kamar transit</p>
+              </button>
             </div>
 
             {/* Loading state indicator */}
@@ -1529,78 +1662,26 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                     </form>
                   )}
 
-                  {/* Phone OTP Verification Section */}
+                  {/* Compact Phone Verification Trigger Banner (opens popup modal) */}
                   {!session.phone_verified && (
-                    <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 space-y-3">
-                      <div className="flex items-center gap-2 text-amber-400 text-xs font-bold">
-                        <AlertTriangle size={15} />
-                        <span>Verifikasi Nomor WhatsApp Anda</span>
+                    <div className="p-4 rounded-2xl bg-amber-500/10 border border-amber-500/30 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div className="flex items-start gap-2.5">
+                        <AlertTriangle size={16} className="text-amber-400 shrink-0 mt-0.5" />
+                        <div>
+                          <div className="text-xs font-bold text-amber-300">Nomor WhatsApp Belum Terverifikasi</div>
+                          <p className="text-[11px] text-slate-300 mt-0.5">
+                            Verifikasi nomor WhatsApp Anda dengan OTP 6 digit untuk booking Transit &amp; notifikasi otomatis.
+                          </p>
+                        </div>
                       </div>
-                      <p className="text-xs text-slate-300">
-                        Verifikasi nomor WhatsApp untuk menerima notifikasi tagihan jatuh tempo dan konfirmasi pembayaran otomatis.
-                      </p>
-
-                      {otpError && (
-                        <div className="p-2.5 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs">
-                          {otpError}
-                        </div>
-                      )}
-                      {otpSuccess && (
-                        <div className="p-2.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs">
-                          {otpSuccess}
-                        </div>
-                      )}
-
-                      {!isVerifyingPhone ? (
-                        <button
-                          type="button"
-                          onClick={handleSendOtp}
-                          disabled={isSendingOtp}
-                          className="px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-                        >
-                          {isSendingOtp ? (
-                            <>
-                              <RefreshCw size={13} className="animate-spin" />
-                              <span>Mengirim OTP...</span>
-                            </>
-                          ) : (
-                            <>
-                              <Send size={13} />
-                              <span>Kirim Kode OTP ke WhatsApp</span>
-                            </>
-                          )}
-                        </button>
-                      ) : (
-                        <form onSubmit={handleVerifyOtp} className="flex items-center gap-2 max-w-sm">
-                          <input
-                            type="text"
-                            maxLength={6}
-                            value={otpCode}
-                            onChange={(e) => setOtpCode(e.target.value.replace(/[^0-9]/g, ''))}
-                            placeholder="6 Digit OTP"
-                            className="flex-1 px-3 py-2 rounded-xl bg-slate-950 border border-slate-700 text-white font-mono text-center tracking-widest text-sm focus:outline-none focus:border-amber-400"
-                            required
-                          />
-                          <button
-                            type="submit"
-                            disabled={isSubmittingOtp || otpCode.length < 4}
-                            className="px-4 py-2 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black transition-all cursor-pointer disabled:opacity-50"
-                          >
-                            {isSubmittingOtp ? 'Memverifikasi...' : 'Verifikasi'}
-                          </button>
-                          {otpCountdown > 0 ? (
-                            <span className="text-[11px] text-slate-400 font-mono">({otpCountdown}s)</span>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={handleSendOtp}
-                              className="text-xs text-amber-400 underline font-semibold cursor-pointer"
-                            >
-                              Kirim Ulang
-                            </button>
-                          )}
-                        </form>
-                      )}
+                      <button
+                        type="button"
+                        onClick={openPhoneVerifyModal}
+                        className="px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black transition-all flex items-center justify-center gap-1.5 cursor-pointer shrink-0 shadow-md shadow-amber-500/20"
+                      >
+                        <ShieldCheck size={14} />
+                        <span>Verifikasi WhatsApp</span>
+                      </button>
                     </div>
                   )}
                 </div>
@@ -2236,6 +2317,134 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                   </button>
                 </div>
               </form>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* WhatsApp OTP Verification Popup Modal */}
+      <AnimatePresence>
+        {phoneVerifyModalOpen && session && (
+          <div className="fixed inset-0 z-[95] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95, y: 16 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 16 }}
+              className="w-full max-w-md rounded-3xl bg-[#0e1424] border border-amber-500/30 p-5 sm:p-6 shadow-2xl space-y-4"
+            >
+              <div className="flex items-center justify-between border-b border-white/10 pb-3">
+                <div className="flex items-center gap-2.5">
+                  <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-400 flex items-center justify-center">
+                    <ShieldCheck size={18} />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-black text-white">Verifikasi Nomor WhatsApp</h3>
+                    <p className="text-[11px] text-slate-400">Autentikasi nomor WA dengan OTP 6 digit</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPhoneVerifyModalOpen(false)}
+                  className="w-8 h-8 rounded-full bg-white/10 text-slate-300 hover:text-white flex items-center justify-center cursor-pointer"
+                >
+                  <X size={15} />
+                </button>
+              </div>
+
+              {otpError && (
+                <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-xs flex items-center gap-2">
+                  <AlertCircle size={15} className="shrink-0" />
+                  <span>{otpError}</span>
+                </div>
+              )}
+
+              {otpSuccess && (
+                <div className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300 text-xs flex items-center gap-2">
+                  <CheckCircle2 size={15} className="shrink-0" />
+                  <span>{otpSuccess}</span>
+                </div>
+              )}
+
+              {debugOtpCode && (
+                <div className="p-3 rounded-xl bg-emerald-500/15 border border-emerald-500/35 text-emerald-200 text-xs flex items-center justify-between">
+                  <span>Kode OTP Testing Lokal:</span>
+                  <strong className="font-mono text-base tracking-widest text-white">{debugOtpCode}</strong>
+                </div>
+              )}
+
+              {/* Step 1: WhatsApp Number Input */}
+              <div className="space-y-2">
+                <label className="block text-xs font-bold text-slate-300">
+                  Nomor WhatsApp Aktif *
+                </label>
+                <div className="flex gap-2">
+                  <input
+                    type="tel"
+                    value={verifyPhoneInput}
+                    onChange={(e) => setVerifyPhoneInput(e.target.value)}
+                    placeholder="Contoh: 081234567890"
+                    className="flex-1 px-3.5 py-2.5 rounded-xl bg-slate-950 border border-slate-700 text-white text-xs sm:text-sm focus:outline-none focus:border-amber-400"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleSendOtp}
+                    disabled={isSendingOtp || otpCountdown > 0}
+                    className="px-4 py-2.5 rounded-xl bg-amber-400 hover:bg-amber-300 text-slate-950 text-xs font-black transition-all flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                  >
+                    {isSendingOtp ? (
+                      <RefreshCw size={13} className="animate-spin" />
+                    ) : (
+                      <Send size={13} />
+                    )}
+                    <span>
+                      {isSendingOtp
+                        ? 'Mengirim...'
+                        : otpCountdown > 0
+                        ? `${otpCountdown}s`
+                        : isVerifyingPhone
+                        ? 'Kirim Ulang'
+                        : 'Kirim OTP'}
+                    </span>
+                  </button>
+                </div>
+              </div>
+
+              {/* Step 2: 6-Digit OTP Verification Form */}
+              {isVerifyingPhone && (
+                <form onSubmit={handleVerifyOtp} className="space-y-3 pt-2 border-t border-white/10">
+                  <div>
+                    <label className="block text-xs font-bold text-slate-300 mb-1.5">
+                      Masukkan 6 Digit Kode OTP
+                    </label>
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      maxLength={6}
+                      value={otpCode}
+                      onChange={(e) => setOtpCode(e.target.value.replace(/[^0-9]/g, '').slice(0, 6))}
+                      placeholder="••••••"
+                      className="w-full px-4 py-3 rounded-xl bg-slate-950 border border-amber-400/60 text-white font-mono text-center tracking-[0.4em] text-lg focus:outline-none focus:border-amber-400"
+                      required
+                    />
+                  </div>
+
+                  <button
+                    type="submit"
+                    disabled={isSubmittingOtp || otpCode.length !== 6}
+                    className="w-full py-3 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs font-black uppercase tracking-wider transition-all cursor-pointer disabled:opacity-50 shadow-lg shadow-emerald-500/20"
+                  >
+                    {isSubmittingOtp ? 'Memverifikasi...' : 'Verifikasi Sekarang'}
+                  </button>
+                </form>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setPhoneVerifyModalOpen(false)}
+                className="w-full py-2 rounded-xl bg-white/5 hover:bg-white/10 text-xs font-bold text-slate-400 hover:text-white cursor-pointer"
+              >
+                Tutup
+              </button>
             </motion.div>
           </div>
         )}
