@@ -274,6 +274,25 @@ export const TransitDashboardPage: React.FC = () => {
   const [checkInDateInput, setCheckInDateInput] = useState<string>('');
   const [checkInTimeInput, setCheckInTimeInput] = useState<string>('');
   const [savingCheckIn, setSavingCheckIn] = useState<boolean>(false);
+  const [extendTimeBooking, setExtendTimeBooking] = useState<TransitBooking | null>(null);
+  const [extendTimeHours, setExtendTimeHours] = useState<number>(3);
+  const [savingExtendTime, setSavingExtendTime] = useState(false);
+
+  const openExtendTimeModal = (booking: TransitBooking) => {
+    setExtendTimeBooking(booking);
+    setExtendTimeHours(3);
+  };
+
+  const handleConfirmExtendTime = async () => {
+    if (!extendTimeBooking || !extendTimeHours || extendTimeHours <= 0) return;
+    setSavingExtendTime(true);
+    try {
+      await handleBookingUpdate(extendTimeBooking, { extend_hours: extendTimeHours });
+      setExtendTimeBooking(null);
+    } finally {
+      setSavingExtendTime(false);
+    }
+  };
 
   const showToast = (msg: string) => {
     setToast(msg);
@@ -1613,11 +1632,11 @@ export const TransitDashboardPage: React.FC = () => {
                                           </button>
                                           <button
                                             type="button"
-                                            onClick={() => handleBookingUpdate(activeGuest, { extend_hours: 3 })}
-                                            className="px-2 py-1.5 rounded-lg bg-sky-500/20 border border-sky-500/40 text-sky-300 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                                            onClick={() => openExtendTimeModal(activeGuest)}
+                                            className="px-2.5 py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-500/40 text-sky-300 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
                                           >
                                             <PlusCircle size={12} />
-                                            <span>+3h</span>
+                                            <span>Add Time</span>
                                           </button>
                                           {activeGuest.payment_status !== 'paid' && (
                                             <button
@@ -1882,13 +1901,6 @@ export const TransitDashboardPage: React.FC = () => {
                               >
                                 <Clock size={12} />
                                 <span>Ubah Jam</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => handleBookingUpdate(b, { extend_hours: 3 })}
-                                className="px-2.5 py-1.5 rounded-xl bg-sky-500/20 border border-sky-500/40 text-sky-300 text-[11px] font-bold cursor-pointer"
-                              >
-                                +3 Jam
                               </button>
                               <button
                                 type="button"
@@ -3685,7 +3697,6 @@ export const TransitDashboardPage: React.FC = () => {
           </div>
         )}
       </AnimatePresence>
-
       {/* EARLY / CUSTOM CHECK-IN TIME MODAL */}
       <AnimatePresence>
         {checkInModalBooking && (() => {
@@ -3818,6 +3829,137 @@ export const TransitDashboardPage: React.FC = () => {
             </div>
           );
         })()}
+      </AnimatePresence>
+
+      {/* Front Office Add Time Modal */}
+      <AnimatePresence>
+        {extendTimeBooking && (
+          <div className="fixed inset-0 z-[95] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 12 }}
+              className="w-full max-w-md rounded-3xl bg-[#0e1424] border border-sky-500/35 p-5 sm:p-6 shadow-2xl space-y-4"
+            >
+              <div className="flex items-center justify-between border-b border-white/10 pb-3">
+                <div>
+                  <h3 className="text-sm font-black text-white flex items-center gap-2">
+                    <Clock size={16} className="text-sky-400" />
+                    <span>Tambah Waktu (Add Time)</span>
+                  </h3>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    {extendTimeBooking.guest_name} • {extendTimeBooking.room_name}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setExtendTimeBooking(null)}
+                  className="w-8 h-8 rounded-full bg-white/10 text-slate-300 hover:text-white flex items-center justify-center cursor-pointer"
+                >
+                  <X size={15} />
+                </button>
+              </div>
+
+              <div className="p-3 rounded-2xl bg-black/30 border border-white/5 text-xs space-y-1">
+                <div className="flex justify-between">
+                  <span className="text-slate-400">Durasi Saat Ini</span>
+                  <strong className="text-white">{extendTimeBooking.duration_hours} Jam</strong>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-400">Check-Out Saat Ini</span>
+                  <strong className="text-amber-300">{extendTimeBooking.check_out_at || '-'}</strong>
+                </div>
+              </div>
+
+              <div>
+                <label className="text-[11px] font-bold text-slate-300 uppercase tracking-wider block mb-2">
+                  Pilih Tambahan Durasi
+                </label>
+                <div className="grid grid-cols-3 gap-2">
+                  {[1, 2, 3, 6, 12, 24].map((hrs) => {
+                    const active = extendTimeHours === hrs;
+                    return (
+                      <button
+                        key={hrs}
+                        type="button"
+                        onClick={() => setExtendTimeHours(hrs)}
+                        className={`py-2.5 px-2 rounded-xl border text-xs font-black transition-all cursor-pointer ${
+                          active
+                            ? 'bg-sky-400 text-slate-950 border-sky-300 shadow-md shadow-sky-500/20'
+                            : 'bg-white/[0.04] text-slate-200 border-white/10 hover:border-sky-400/50'
+                        }`}
+                      >
+                        +{hrs} Jam
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div>
+                <label className="text-[11px] font-bold text-slate-300 block mb-1">
+                  Atau Masukkan Custom Jam
+                </label>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="number"
+                    min={1}
+                    max={72}
+                    value={extendTimeHours}
+                    onChange={(e) => setExtendTimeHours(Math.max(1, Number(e.target.value) || 1))}
+                    className="w-28 px-3 py-2 rounded-xl bg-black/40 border border-white/15 text-sm font-mono font-bold text-white focus:outline-none focus:border-sky-400"
+                  />
+                  <span className="text-xs text-slate-400">Jam tambahan (Total baru: {Number(extendTimeBooking.duration_hours) + Number(extendTimeHours || 0)} Jam)</span>
+                </div>
+              </div>
+
+              {(() => {
+                const targetRoom = rooms.find((r) => r.id === extendTimeBooking.room_id);
+                if (!targetRoom) return null;
+                const addHrs = Number(extendTimeHours || 0);
+                const estExtra =
+                  addHrs === 3
+                    ? Number(targetRoom.price_3h || 0)
+                    : addHrs === 6
+                    ? Number(targetRoom.price_6h || 0)
+                    : addHrs === 12
+                    ? Number(targetRoom.price_12h || 0)
+                    : addHrs === 24
+                    ? Number(targetRoom.price_24h || 0)
+                    : Math.round((Number(targetRoom.price_3h || 100000) / 3) * addHrs);
+                return (
+                  <div className="p-3 rounded-2xl bg-sky-500/10 border border-sky-500/30 flex items-center justify-between text-xs">
+                    <span className="text-sky-200">Estimasi Biaya Tambahan (+{addHrs} Jam)</span>
+                    <strong className="text-sm font-black text-sky-300">{formatRp(estExtra)}</strong>
+                  </div>
+                );
+              })()}
+
+              <div className="flex items-center gap-2 pt-2 border-t border-white/10">
+                <button
+                  type="button"
+                  onClick={() => setExtendTimeBooking(null)}
+                  className="flex-1 py-2.5 rounded-xl bg-white/5 hover:bg-white/10 text-xs font-bold text-slate-300 cursor-pointer"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  disabled={savingExtendTime || !extendTimeHours || extendTimeHours <= 0}
+                  onClick={handleConfirmExtendTime}
+                  className="flex-1 py-2.5 rounded-xl bg-sky-400 hover:bg-sky-300 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 shadow-lg shadow-sky-500/20"
+                >
+                  {savingExtendTime ? (
+                    <RefreshCw size={13} className="animate-spin" />
+                  ) : (
+                    <CheckCircle2 size={14} />
+                  )}
+                  <span>{savingExtendTime ? 'Menyimpan...' : `Tambah +${extendTimeHours} Jam`}</span>
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
       </AnimatePresence>
     </div>
   );
