@@ -126,6 +126,7 @@ export interface TransitAdminStats {
 export interface TransitReportData {
   summary: {
     total_bookings: number;
+    paid_count?: number;
     paid_revenue: number;
     unpaid_revenue: number;
     avg_order_value: number;
@@ -138,24 +139,29 @@ export interface TransitReportData {
   by_duration: Array<{
     duration_hours: number;
     bookings: number;
+    paid_bookings?: number;
     paid_revenue: number;
     gross_amount: number;
   }>;
   by_payment: Array<{
     payment_method: string;
     bookings: number;
+    paid_bookings?: number;
     paid_revenue: number;
   }>;
   by_room: Array<{
     room_name: string;
     bookings: number;
+    paid_bookings?: number;
     paid_revenue: number;
   }>;
   daily: Array<{
     day: string;
     bookings: number;
+    paid_bookings?: number;
     paid_revenue: number;
   }>;
+  bookings?: TransitBooking[];
 }
 
 export interface TransitAdminSession {
@@ -514,11 +520,19 @@ export async function fetchTransitAdminStats(
 
 export async function fetchTransitReports(
   token: string,
-  range?: { start_date?: string; end_date?: string; branch_id?: number | string | null }
+  range?: {
+    start_date?: string;
+    end_date?: string;
+    start_time?: string;
+    end_time?: string;
+    branch_id?: number | string | null;
+  }
 ): Promise<TransitReportData> {
   const params = new URLSearchParams();
   if (range?.start_date) params.set('start_date', range.start_date);
   if (range?.end_date) params.set('end_date', range.end_date);
+  if (range?.start_time) params.set('start_time', range.start_time);
+  if (range?.end_time) params.set('end_time', range.end_time);
   if (range?.branch_id && range.branch_id !== 'all') params.set('branch_id', String(range.branch_id));
   const qs = params.toString() ? `?${params.toString()}` : '';
   const res = await fetch(`${TRANSIT_API_ORIGIN}/api/transit/admin/reports${qs}`, {

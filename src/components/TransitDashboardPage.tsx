@@ -248,9 +248,11 @@ export const TransitDashboardPage: React.FC = () => {
   const [durationFilter, setDurationFilter] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
 
-  // Report date range
+  // Report date & time range
   const [reportStart, setReportStart] = useState(() => daysAgoStr(30));
   const [reportEnd, setReportEnd] = useState(() => todayStr());
+  const [reportStartTime, setReportStartTime] = useState('00:00');
+  const [reportEndTime, setReportEndTime] = useState('23:59');
 
   // Modals
   const [roomModalOpen, setRoomModalOpen] = useState(false);
@@ -370,6 +372,8 @@ export const TransitDashboardPage: React.FC = () => {
           ? fetchTransitReports(adminSession.token, {
               start_date: reportStart || undefined,
               end_date: reportEnd || undefined,
+              start_time: reportStartTime || undefined,
+              end_time: reportEndTime || undefined,
               branch_id: branchParam,
             })
           : Promise.resolve(null),
@@ -416,7 +420,7 @@ export const TransitDashboardPage: React.FC = () => {
     } finally {
       setLoadingData(false);
     }
-  }, [adminSession?.token, isManager, effectiveBranchFilter, statusFilter, paymentFilter, durationFilter, searchQuery, reportStart, reportEnd]);
+  }, [adminSession?.token, isManager, effectiveBranchFilter, statusFilter, paymentFilter, durationFilter, searchQuery, reportStart, reportEnd, reportStartTime, reportEndTime]);
 
   useEffect(() => {
     if (adminSession?.token) {
@@ -1026,8 +1030,14 @@ export const TransitDashboardPage: React.FC = () => {
     }
   };
 
-  // --- Export CSV Report ---
+  // --- Export CSV Report (strictly matches selected date + time range & Lunas revenue) ---
   const handleExportCSV = () => {
+    const exportList = reportData?.bookings ?? [];
+    if (exportList.length === 0) {
+      showToast('Tidak ada data transaksi pada rentang tanggal & jam yang dipilih.');
+      return;
+    }
+
     const headers = [
       'Reference',
       'Room',
@@ -1041,6 +1051,7 @@ export const TransitDashboardPage: React.FC = () => {
       'Check-Out',
       'Standard Price (IDR)',
       'Final Amount (IDR)',
+      'Paid Revenue (IDR)',
       'Custom Promo',
       'Promo Reason',
       'Payment Method',
@@ -1049,38 +1060,65 @@ export const TransitDashboardPage: React.FC = () => {
       'Handled By',
       'Created At',
     ];
-    const rows = bookings.map((b) => [
-      b.reference,
-      b.room_name,
-      b.guest_name,
-      b.guest_phone,
-      b.guest_id_number || '',
-      b.source || 'website',
-      b.duration_hours,
-      b.check_in_date,
-      b.check_in_time,
-      b.check_out_at || '',
-      b.original_amount ?? b.amount,
-      b.amount,
-      b.is_custom_price ? 'YES' : 'NO',
-      b.promo_reason || '',
-      b.payment_method,
-      b.payment_status,
-      b.status,
-      b.handled_by || '',
-      b.created_at,
-    ]);
-    const csv = [headers, ...rows]
+
+    let totalPaidRevenue = 0;
+    let totalPaidCount = 0;
+
+    const rows = exportList.map((b) => {
+      const isPaidValid =
+        String(b.payment_status || '').trim().toLowerCase() === 'paid' &&
+        String(b.status || '').trim().toLowerCase() !== 'cancelled';
+      const paidVal = isPaidValid ? Number(b.amount || 0) : 0;
+      if (isPaidValid) {
+        totalPaidRevenue += paidVal;
+        totalPaidCount += 1;
+      }
+      return [
+        b.reference,
+        b.room_name,
+        b.guest_name,
+        b.guest_phone,
+        b.guest_id_number || '',
+        b.source || 'website',
+        b.duration_hours,
+        b.check_in_date,
+        b.check_in_time,
+        b.check_out_at || '',
+        b.original_amount ?? b.amount,
+        b.amount,
+        paidVal,
+        b.is_custom_price ? 'YES' : 'NO',
+        b.promo_reason || '',
+        b.payment_method,
+        b.payment_status,
+        b.status,
+        b.handled_by || '',
+        b.created_at,
+      ];
+    });
+
+    const summaryRow = [
+      'TOTAL PENDAPATAN LUNAS',
+      `Periode: ${reportStart || 'Semua'} ${reportStartTime} s/d ${reportEnd || todayStr()} ${reportEndTime}`,
+      `${totalPaidCount} Transaksi Lunas / ${exportList.length} Total`,
+      '', '', '', '', '', '', '', '', '',
+      totalPaidRevenue,
+      '', '', '', 'paid', '', '', '',
+    ];
+
+    const csv = [headers, ...rows, summaryRow]
       .map((r) => r.map((v) => `"${String(v ?? '').replace(/"/g, '""')}"`).join(','))
       .join('\n');
     const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `transit-report-${reportStart || 'all'}-to-${reportEnd || todayStr()}.csv`;
+    const sTimeTag = (reportStartTime || '00:00').replace(':', '');
+    const eTimeTag = (reportEndTime || '23:59').replace(':', '');
+    a.download = `transit-report-${reportStart || 'all'}_${sTimeTag}-to-${reportEnd || todayStr()}_${eTimeTag}.csv`;
     a.click();
     URL.revokeObjectURL(url);
-    showToast('Laporan CSV berhasil diunduh.');
+    showToast(`Laporan CSV (${exportList.length} transaksi, Lunas: ${formatRp(totalPaidRevenue)}) berhasil diunduh.`);
   };
 
   // --- LOGIN VIEW ---
@@ -2325,12 +2363,26 @@ export const TransitDashboardPage: React.FC = () => {
                     onChange={(e) => setReportStart(e.target.value)}
                     className="px-2.5 py-1.5 rounded-xl bg-white/[0.06] border border-white/10 text-xs text-white"
                   />
+                  <input
+                    type="time"
+                    value={reportStartTime}
+                    onChange={(e) => setReportStartTime(e.target.value)}
+                    title="Jam Mulai (WIB)"
+                    className="px-2.5 py-1.5 rounded-xl bg-white/[0.06] border border-white/10 text-xs text-white font-mono"
+                  />
                   <span className="text-xs text-slate-400">s/d</span>
                   <input
                     type="date"
                     value={reportEnd}
                     onChange={(e) => setReportEnd(e.target.value)}
                     className="px-2.5 py-1.5 rounded-xl bg-white/[0.06] border border-white/10 text-xs text-white"
+                  />
+                  <input
+                    type="time"
+                    value={reportEndTime}
+                    onChange={(e) => setReportEndTime(e.target.value)}
+                    title="Jam Selesai (WIB)"
+                    className="px-2.5 py-1.5 rounded-xl bg-white/[0.06] border border-white/10 text-xs text-white font-mono"
                   />
                 </div>
 
@@ -2340,17 +2392,20 @@ export const TransitDashboardPage: React.FC = () => {
                   className="px-4 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-300 text-xs font-bold flex items-center gap-1.5 cursor-pointer"
                 >
                   <Download size={14} />
-                  <span>Export CSV</span>
+                  <span>Export CSV ({reportData?.bookings?.length ?? 0})</span>
                 </button>
               </div>
 
               {/* Report Summary Cards */}
               <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-                <div className="bg-[#0e1424] border border-white/10 rounded-2xl p-4">
-                  <span className="text-[11px] text-slate-400 block">Pendapatan Lunas</span>
+                <div className="bg-[#0e1424] border border-emerald-500/30 rounded-2xl p-4">
+                  <span className="text-[11px] text-slate-400 block">Pendapatan Lunas (Paid)</span>
                   <strong className="text-lg font-black text-emerald-400">
                     {formatRp(reportData?.summary.paid_revenue)}
                   </strong>
+                  <span className="text-[10px] text-emerald-300/80 block mt-0.5">
+                    {reportData?.summary.paid_count ?? 0} transaksi lunas
+                  </span>
                 </div>
                 <div className="bg-[#0e1424] border border-white/10 rounded-2xl p-4">
                   <span className="text-[11px] text-slate-400 block">Tagihan Belum Dibayar</span>

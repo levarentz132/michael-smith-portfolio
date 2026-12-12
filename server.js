@@ -5093,30 +5093,41 @@ app.delete('/api/transit/admin/users/:id', requireTransitAdmin, requireTransitMa
 // GET Transit Financial & Front Office Reports (Manager Only, branch-scoped)
 app.get('/api/transit/admin/reports', requireTransitAdmin, requireTransitManager, async (req, res) => {
   try {
-    const { start_date, end_date } = req.query;
+    const { start_date, end_date, start_time, end_time } = req.query;
     const branchId = resolveEffectiveBranchId(req);
     const conditions = [];
     const params = [];
+
+    const safeStartTime = /^\d{2}:\d{2}$/.test(String(start_time || '')) ? String(start_time) : '00:00';
+    const safeEndTime = /^\d{2}:\d{2}$/.test(String(end_time || '')) ? String(end_time) : '23:59';
+    const wibDtExpr = 'DATE_ADD(created_at, INTERVAL 7 HOUR)';
 
     if (branchId) {
       conditions.push('(branch_id = ? OR room_id IN (SELECT id FROM transit_rooms WHERE branch_id = ?))');
       params.push(branchId, branchId);
     }
     if (start_date) {
-      conditions.push('DATE(created_at) >= ?');
-      params.push(String(start_date));
+      conditions.push(`${wibDtExpr} >= CONCAT(?, ' ', ?, ':00')`);
+      params.push(String(start_date), safeStartTime);
     }
     if (end_date) {
-      conditions.push('DATE(created_at) <= ?');
-      params.push(String(end_date));
+      conditions.push(`${wibDtExpr} <= CONCAT(?, ' ', ?, ':59')`);
+      params.push(String(end_date), safeEndTime);
+    }
+    if (!start_date && !end_date && (start_time || end_time)) {
+      conditions.push(`DATE_FORMAT(${wibDtExpr}, '%H:%i') >= ? AND DATE_FORMAT(${wibDtExpr}, '%H:%i') <= ?`);
+      params.push(safeStartTime, safeEndTime);
     }
     const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+    const isPaidSql = "LOWER(TRIM(COALESCE(payment_status, ''))) = 'paid' AND LOWER(TRIM(COALESCE(status, ''))) != 'cancelled'";
+    const isUnpaidSql = "LOWER(TRIM(COALESCE(payment_status, ''))) != 'paid' AND LOWER(TRIM(COALESCE(status, ''))) != 'cancelled'";
 
     const [summaryRows] = await pool.query(`
       SELECT
         COUNT(*) AS total_bookings,
-        SUM(CASE WHEN payment_status = 'paid' THEN amount ELSE 0 END) AS paid_revenue,
-        SUM(CASE WHEN payment_status != 'paid' AND status != 'cancelled' THEN amount ELSE 0 END) AS unpaid_revenue,
+        SUM(CASE WHEN ${isPaidSql} THEN 1 ELSE 0 END) AS paid_count,
+        SUM(CASE WHEN ${isPaidSql} THEN amount ELSE 0 END) AS paid_revenue,
+        SUM(CASE WHEN ${isUnpaidSql} THEN amount ELSE 0 END) AS unpaid_revenue,
         SUM(CASE WHEN status = 'checked_in' THEN 1 ELSE 0 END) AS checked_in_count,
         SUM(CASE WHEN status = 'checked_out' THEN 1 ELSE 0 END) AS checked_out_count,
         SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END) AS cancelled_count,
@@ -5130,7 +5141,8 @@ app.get('/api/transit/admin/reports', requireTransitAdmin, requireTransitManager
       SELECT
         duration_hours,
         COUNT(*) AS bookings,
-        SUM(CASE WHEN payment_status = 'paid' THEN amount ELSE 0 END) AS paid_revenue,
+        SUM(CASE WHEN ${isPaidSql} THEN 1 ELSE 0 END) AS paid_bookings,
+        SUM(CASE WHEN ${isPaidSql} THEN amount ELSE 0 END) AS paid_revenue,
         SUM(amount) AS gross_amount
       FROM transit_bookings
       ${where}
@@ -5140,12 +5152,13 @@ app.get('/api/transit/admin/reports', requireTransitAdmin, requireTransitManager
 
     const [byPayment] = await pool.query(`
       SELECT
-        COALESCE(payment_method, 'whatsapp') AS payment_method,
+        COALESCE(NULLIF(payment_method, ''), 'whatsapp') AS payment_method,
         COUNT(*) AS bookings,
-        SUM(CASE WHEN payment_status = 'paid' THEN amount ELSE 0 END) AS paid_revenue
+        SUM(CASE WHEN ${isPaidSql} THEN 1 ELSE 0 END) AS paid_bookings,
+        SUM(CASE WHEN ${isPaidSql} THEN amount ELSE 0 END) AS paid_revenue
       FROM transit_bookings
       ${where}
-      GROUP BY COALESCE(payment_method, 'whatsapp')
+      GROUP BY COALESCE(NULLIF(payment_method, ''), 'whatsapp')
       ORDER BY paid_revenue DESC
     `, params);
 
@@ -5153,7 +5166,8 @@ app.get('/api/transit/admin/reports', requireTransitAdmin, requireTransitManager
       SELECT
         room_name,
         COUNT(*) AS bookings,
-        SUM(CASE WHEN payment_status = 'paid' THEN amount ELSE 0 END) AS paid_revenue
+        SUM(CASE WHEN ${isPaidSql} THEN 1 ELSE 0 END) AS paid_bookings,
+        SUM(CASE WHEN ${isPaidSql} THEN amount ELSE 0 END) AS paid_revenue
       FROM transit_bookings
       ${where}
       GROUP BY room_name
@@ -5163,26 +5177,37 @@ app.get('/api/transit/admin/reports', requireTransitAdmin, requireTransitManager
 
     const [daily] = await pool.query(`
       SELECT
-        DATE_FORMAT(created_at, '%Y-%m-%d') AS day,
+        DATE_FORMAT(${wibDtExpr}, '%Y-%m-%d') AS day,
         COUNT(*) AS bookings,
-        SUM(CASE WHEN payment_status = 'paid' THEN amount ELSE 0 END) AS paid_revenue
+        SUM(CASE WHEN ${isPaidSql} THEN 1 ELSE 0 END) AS paid_bookings,
+        SUM(CASE WHEN ${isPaidSql} THEN amount ELSE 0 END) AS paid_revenue
       FROM transit_bookings
       ${where}
-      GROUP BY DATE_FORMAT(created_at, '%Y-%m-%d')
+      GROUP BY DATE_FORMAT(${wibDtExpr}, '%Y-%m-%d')
       ORDER BY day DESC
       LIMIT 31
     `, params);
 
+    const [filteredBookings] = await pool.query(`
+      SELECT *
+      FROM transit_bookings
+      ${where}
+      ORDER BY created_at DESC
+      LIMIT 2000
+    `, params);
+
     const s = summaryRows[0] || {};
     const totalBookings = Number(s.total_bookings || 0);
+    const paidCount = Number(s.paid_count || 0);
     const paidRevenue = Number(s.paid_revenue || 0);
 
     res.json({
       summary: {
         total_bookings: totalBookings,
+        paid_count: paidCount,
         paid_revenue: paidRevenue,
         unpaid_revenue: Number(s.unpaid_revenue || 0),
-        avg_order_value: totalBookings > 0 ? Math.round(paidRevenue / totalBookings) : 0,
+        avg_order_value: paidCount > 0 ? Math.round(paidRevenue / paidCount) : 0,
         checked_in_count: Number(s.checked_in_count || 0),
         checked_out_count: Number(s.checked_out_count || 0),
         cancelled_count: Number(s.cancelled_count || 0),
@@ -5192,24 +5217,29 @@ app.get('/api/transit/admin/reports', requireTransitAdmin, requireTransitManager
       by_duration: byDuration.map((r) => ({
         duration_hours: Number(r.duration_hours),
         bookings: Number(r.bookings),
+        paid_bookings: Number(r.paid_bookings || 0),
         paid_revenue: Number(r.paid_revenue || 0),
         gross_amount: Number(r.gross_amount || 0),
       })),
       by_payment: byPayment.map((r) => ({
         payment_method: r.payment_method,
         bookings: Number(r.bookings),
+        paid_bookings: Number(r.paid_bookings || 0),
         paid_revenue: Number(r.paid_revenue || 0),
       })),
       by_room: byRoom.map((r) => ({
         room_name: r.room_name,
         bookings: Number(r.bookings),
+        paid_bookings: Number(r.paid_bookings || 0),
         paid_revenue: Number(r.paid_revenue || 0),
       })),
       daily: daily.map((r) => ({
         day: r.day,
         bookings: Number(r.bookings),
+        paid_bookings: Number(r.paid_bookings || 0),
         paid_revenue: Number(r.paid_revenue || 0),
       })),
+      bookings: filteredBookings,
     });
   } catch (err) {
     console.error('Error in GET /api/transit/admin/reports:', err);
@@ -5251,9 +5281,9 @@ app.get('/api/transit/admin/stats', requireTransitAdmin, async (req, res) => {
         SUM(CASE WHEN status = 'confirmed' THEN 1 ELSE 0 END) AS confirmed_bookings,
         SUM(CASE WHEN status = 'checked_in' THEN 1 ELSE 0 END) AS active_checkins,
         SUM(CASE WHEN status = 'checked_out' THEN 1 ELSE 0 END) AS completed_bookings,
-        SUM(CASE WHEN payment_status = 'paid' THEN amount ELSE 0 END) AS total_revenue,
-        SUM(CASE WHEN DATE(created_at) = CURDATE() THEN 1 ELSE 0 END) AS today_bookings,
-        SUM(CASE WHEN DATE(created_at) = CURDATE() AND payment_status = 'paid' THEN amount ELSE 0 END) AS today_revenue,
+        SUM(CASE WHEN LOWER(TRIM(COALESCE(payment_status, ''))) = 'paid' AND LOWER(TRIM(COALESCE(status, ''))) != 'cancelled' THEN amount ELSE 0 END) AS total_revenue,
+        SUM(CASE WHEN DATE(DATE_ADD(created_at, INTERVAL 7 HOUR)) = DATE(DATE_ADD(UTC_TIMESTAMP(), INTERVAL 7 HOUR)) THEN 1 ELSE 0 END) AS today_bookings,
+        SUM(CASE WHEN DATE(DATE_ADD(created_at, INTERVAL 7 HOUR)) = DATE(DATE_ADD(UTC_TIMESTAMP(), INTERVAL 7 HOUR)) AND LOWER(TRIM(COALESCE(payment_status, ''))) = 'paid' AND LOWER(TRIM(COALESCE(status, ''))) != 'cancelled' THEN amount ELSE 0 END) AS today_revenue,
         SUM(CASE WHEN duration_hours = 3 THEN 1 ELSE 0 END) AS count_3h,
         SUM(CASE WHEN duration_hours = 6 THEN 1 ELSE 0 END) AS count_6h,
         SUM(CASE WHEN duration_hours = 12 THEN 1 ELSE 0 END) AS count_12h,
