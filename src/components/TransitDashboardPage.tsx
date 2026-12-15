@@ -100,7 +100,7 @@ function currentTimeStr(): string {
   return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-type DashboardTab = 'front_office' | 'reservations' | 'rooms' | 'reports' | 'admins';
+type DashboardTab = 'front_office' | 'reservations' | 'history' | 'rooms' | 'reports' | 'admins';
 
 const STATUS_META: Record<TransitBooking['status'], { label: string; cls: string }> = {
   pending: { label: 'Pending', cls: 'bg-amber-500/15 text-amber-300 border-amber-500/30' },
@@ -242,11 +242,13 @@ export const TransitDashboardPage: React.FC = () => {
   const [loadingData, setLoadingData] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
 
-  // Reservation filters
+  // Reservation & History filters
   const [statusFilter, setStatusFilter] = useState('all');
   const [paymentFilter, setPaymentFilter] = useState('all');
   const [durationFilter, setDurationFilter] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [historyStatusFilter, setHistoryStatusFilter] = useState<'all' | 'checked_out' | 'cancelled'>('all');
+  const [historySearchQuery, setHistorySearchQuery] = useState('');
 
   // Report date & time range
   const [reportStart, setReportStart] = useState(() => daysAgoStr(30));
@@ -1210,9 +1212,26 @@ export const TransitDashboardPage: React.FC = () => {
     );
   }
 
+  const activeReservationBookings = bookings.filter((b) =>
+    ['pending', 'confirmed', 'checked_in'].includes(b.status)
+  );
+  const historyBookings = bookings.filter((b) =>
+    ['checked_out', 'cancelled'].includes(b.status)
+  );
+  const filteredHistoryBookings = historyBookings.filter((b) => {
+    if (historyStatusFilter !== 'all' && b.status !== historyStatusFilter) return false;
+    if (historySearchQuery.trim()) {
+      const q = historySearchQuery.toLowerCase();
+      const hay = `${b.reference} ${b.guest_name} ${b.guest_phone} ${b.room_name} ${b.guest_id_number || ''}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
   const allNavItems: Array<{ id: DashboardTab; label: string; shortLabel: string; icon: React.ComponentType<any>; badge?: number; managerOnly?: boolean }> = [
     { id: 'front_office', label: 'Front Office', shortLabel: 'Front', icon: LayoutGrid, badge: roomStatusCounts.occupied || undefined },
-    { id: 'reservations', label: 'Booking & Reservasi', shortLabel: 'Booking', icon: CalendarCheck, badge: stats?.pending_bookings || undefined },
+    { id: 'reservations', label: 'Booking & Reservasi', shortLabel: 'Booking', icon: CalendarCheck, badge: activeReservationBookings.length || undefined },
+    { id: 'history', label: 'History', shortLabel: 'History', icon: History, badge: historyBookings.length || undefined },
     { id: 'rooms', label: 'Room Management', shortLabel: 'Rooms', icon: Building2, badge: rooms.length || undefined, managerOnly: true },
     { id: 'reports', label: 'Reports', shortLabel: 'Reports', icon: BarChart3, managerOnly: true },
     { id: 'admins', label: 'Admin Users', shortLabel: 'Admins', icon: Users, badge: adminUsers.length || undefined, managerOnly: true },
@@ -1780,12 +1799,10 @@ export const TransitDashboardPage: React.FC = () => {
                     onChange={(e) => setStatusFilter(e.target.value)}
                     className="px-3 py-2 rounded-xl bg-white/[0.05] border border-white/10 text-xs text-white focus:outline-none"
                   >
-                    <option value="all" className="bg-[#0e1424]">Semua Status</option>
+                    <option value="all" className="bg-[#0e1424]">Semua Aktif</option>
                     <option value="pending" className="bg-[#0e1424]">Pending</option>
                     <option value="confirmed" className="bg-[#0e1424]">Confirmed</option>
                     <option value="checked_in" className="bg-[#0e1424]">Checked-In (In-House)</option>
-                    <option value="checked_out" className="bg-[#0e1424]">Checked-Out</option>
-                    <option value="cancelled" className="bg-[#0e1424]">Cancelled</option>
                   </select>
                   <select
                     value={paymentFilter}
@@ -1810,10 +1827,11 @@ export const TransitDashboardPage: React.FC = () => {
                 </div>
               </div>
 
-              {bookings.length === 0 ? (
+              {activeReservationBookings.length === 0 ? (
                 <div className="py-16 text-center bg-[#0e1424] border border-white/10 rounded-3xl p-6">
                   <CalendarCheck size={34} className="text-slate-600 mx-auto mb-2" />
-                  <p className="text-sm font-bold text-slate-300">Belum ada reservasi transit</p>
+                  <p className="text-sm font-bold text-slate-300">Belum ada reservasi aktif</p>
+                  <p className="text-xs text-slate-500 mt-1">Pesanan yang sudah Check-Out atau dibatalkan ada di tab History.</p>
                   <button
                     type="button"
                     onClick={() => openWalkInModal()}
@@ -1824,7 +1842,7 @@ export const TransitDashboardPage: React.FC = () => {
                 </div>
               ) : (
                 <div className="space-y-3">
-                  {bookings.map((b) => {
+                  {activeReservationBookings.map((b) => {
                     const meta = STATUS_META[b.status] || STATUS_META.pending;
                     const cleanPhone = String(b.guest_phone || '').replace(/[^0-9]/g, '').replace(/^0/, '62');
                     return (
@@ -1967,6 +1985,144 @@ export const TransitDashboardPage: React.FC = () => {
                               <XCircle size={15} />
                             </button>
                           )}
+                          {cleanPhone && (
+                            <a
+                              href={`https://wa.me/${cleanPhone}`}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="p-1.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-emerald-300"
+                              title="Chat WA Tamu"
+                            >
+                              <MessageCircle size={15} />
+                            </a>
+                          )}
+                          {isManager && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteBooking(b)}
+                              className="p-1.5 rounded-xl bg-white/5 hover:bg-rose-500/20 text-slate-400 hover:text-rose-300 cursor-pointer"
+                              title="Hapus"
+                            >
+                              <Trash2 size={15} />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* ==================== TAB 2B: HISTORY (CHECKED-OUT & CANCELLED) ==================== */}
+          {activeTab === 'history' && (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex-1 grid grid-cols-1 sm:grid-cols-3 gap-2 bg-[#0e1424] border border-white/10 rounded-2xl p-2.5 sm:p-3">
+                  <div className="sm:col-span-2 relative flex items-center bg-white/[0.05] rounded-xl px-3 py-2">
+                    <Search size={14} className="text-slate-400 mr-2 shrink-0" />
+                    <input
+                      type="text"
+                      value={historySearchQuery}
+                      onChange={(e) => setHistorySearchQuery(e.target.value)}
+                      placeholder="Cari riwayat: kode booking, nama tamu, WA, NIK, kamar..."
+                      className="w-full bg-transparent text-xs text-white focus:outline-none"
+                    />
+                  </div>
+                  <select
+                    value={historyStatusFilter}
+                    onChange={(e) => setHistoryStatusFilter(e.target.value as 'all' | 'checked_out' | 'cancelled')}
+                    className="px-3 py-2 rounded-xl bg-white/[0.05] border border-white/10 text-xs text-white focus:outline-none"
+                  >
+                    <option value="all" className="bg-[#0e1424]">Semua History ({historyBookings.length})</option>
+                    <option value="checked_out" className="bg-[#0e1424]">Checked-Out (Selesai)</option>
+                    <option value="cancelled" className="bg-[#0e1424]">Cancelled (Dibatalkan)</option>
+                  </select>
+                </div>
+              </div>
+
+              {filteredHistoryBookings.length === 0 ? (
+                <div className="py-16 text-center bg-[#0e1424] border border-white/10 rounded-3xl p-6">
+                  <History size={34} className="text-slate-600 mx-auto mb-2" />
+                  <p className="text-sm font-bold text-slate-300">Belum ada riwayat pesanan</p>
+                  <p className="text-xs text-slate-500 mt-1">Pesanan yang sudah Check-Out atau dibatalkan akan tampil di sini.</p>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {filteredHistoryBookings.map((b) => {
+                    const meta = STATUS_META[b.status] || STATUS_META.checked_out;
+                    const cleanPhone = String(b.guest_phone || '').replace(/[^0-9]/g, '').replace(/^0/, '62');
+                    return (
+                      <div
+                        key={b.id}
+                        className="bg-[#0e1424] border border-white/10 rounded-2xl p-4 flex flex-col xl:flex-row xl:items-center justify-between gap-4 opacity-95"
+                      >
+                        <div className="space-y-1.5 min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="font-mono text-[11px] font-bold px-2 py-0.5 rounded bg-white/10 text-amber-300">
+                              {b.reference}
+                            </span>
+                            <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${meta.cls}`}>
+                              {meta.label}
+                            </span>
+                            <span
+                              className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                                b.payment_status === 'paid'
+                                  ? 'bg-emerald-500/15 text-emerald-300 border-emerald-500/30'
+                                  : 'bg-rose-500/15 text-rose-300 border-rose-500/30'
+                              }`}
+                            >
+                              {b.payment_status === 'paid' ? 'LUNAS' : 'BELUM BAYAR'} ({b.payment_method})
+                            </span>
+                            <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-amber-400/20 text-amber-300">
+                              {b.duration_hours} JAM
+                            </span>
+                            <span className="text-[10px] px-2 py-0.5 rounded-full bg-white/5 text-slate-400 uppercase">
+                              {b.source || 'website'}
+                            </span>
+                            {Boolean(b.is_custom_price) && (
+                              <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-purple-500/20 border border-purple-500/40 text-purple-300">
+                                Custom Promo
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+                            <h3 className="text-sm font-bold text-white">{b.guest_name}</h3>
+                            <span className="text-xs text-slate-400">{b.guest_phone}</span>
+                            {b.guest_id_number && (
+                              <span className="text-[11px] text-slate-400">KTP: {b.guest_id_number}</span>
+                            )}
+                            <span className="text-xs text-amber-400 font-black">
+                              {formatRp(b.amount)}
+                            </span>
+                          </div>
+                          {b.promo_reason && (
+                            <p className="text-[11px] text-purple-300">Alasan Promo: {b.promo_reason}</p>
+                          )}
+
+                          <p className="text-xs text-slate-300">
+                            <strong>{b.room_name}</strong> • In:{' '}
+                            <strong className="text-white">
+                              {b.check_in_date} {b.check_in_time}
+                            </strong>
+                            {b.check_out_at ? ` → Out: ${b.check_out_at}` : ''}
+                            {b.handled_by ? ` • Petugas: ${b.handled_by}` : ''}
+                          </p>
+                          {b.notes && <p className="text-[11px] text-slate-400 italic">Catatan: {b.notes}</p>}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setReceiptBooking(b)}
+                            className="px-2.5 py-1.5 rounded-xl bg-white/10 text-slate-200 hover:text-white text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                            title="Cetak / Lihat Struk"
+                          >
+                            <Receipt size={13} />
+                            <span>Struk</span>
+                          </button>
                           {cleanPhone && (
                             <a
                               href={`https://wa.me/${cleanPhone}`}

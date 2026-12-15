@@ -4,10 +4,14 @@ Public, read-only, real-time JSON API for querying available **Transit Rooms (3h
 
 ---
 
-## Endpoint
+## Endpoints (Categorized per Cabang)
 
-- **Primary URL**: `GET https://highlanderstay.com/api/v1/transit/available-rooms`
-- **Alias URL**: `GET https://highlanderstay.com/api/transit/available-rooms`
+| Scope | Endpoint URL | Returns |
+| :--- | :--- | :--- |
+| **Cabang Greenville / Mangga** | `GET https://highlanderstay.com/api/v1/transit/available-rooms/greenville` *(alias: `/mangga`)* | Single branch object (`data: { ... }`) |
+| **Cabang Palembang** | `GET https://highlanderstay.com/api/v1/transit/available-rooms/palembang` | Single branch object (`data: { ... }`) |
+| **All Branches** | `GET https://highlanderstay.com/api/v1/transit/available-rooms` | Array of all branches (`data: [ ... ]`) + `branch_endpoints` |
+
 - **Authentication**: None required (Public Read-Only API — matches OpenKos `available-rooms`).
 - **Response Format**: `application/json`
 

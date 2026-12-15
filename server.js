@@ -3541,10 +3541,17 @@ app.get('/api/transit/rooms', async (req, res) => {
   }
 });
 
-// GET AI-Ready Transit Available Rooms API (OpenKos-compatible schema grouped by branch)
-app.get(['/api/v1/transit/available-rooms', '/api/transit/available-rooms'], async (req, res) => {
+// GET AI-Ready Transit Available Rooms API (OpenKos-compatible schema — all branches OR single branch via /:branch)
+app.get([
+  '/api/v1/transit/available-rooms',
+  '/api/v1/transit/available-rooms/:branch',
+  '/api/transit/available-rooms',
+  '/api/transit/available-rooms/:branch',
+], async (req, res) => {
   try {
-    const branchQuery = String(req.query.branch || req.query.branch_id || '').trim().toLowerCase();
+    const pathBranch = String(req.params.branch || '').trim().toLowerCase();
+    const branchQuery = pathBranch || String(req.query.branch || req.query.branch_id || '').trim().toLowerCase();
+    const isSingleBranchEndpoint = Boolean(pathBranch);
     const durationFilter = req.query.duration ? Number(req.query.duration) : null;
     const includeSoldOut = !['0', 'false', 'no'].includes(String(req.query.include_sold_out || 'true').toLowerCase());
 
@@ -3754,6 +3761,37 @@ app.get(['/api/v1/transit/available-rooms', '/api/transit/available-rooms'], asy
     const totalAvailable = data.reduce((sum, b) => sum + b.available_rooms_count, 0);
     const totalOccupied = data.reduce((sum, b) => sum + b.occupied_rooms_count, 0);
 
+    if (isSingleBranchEndpoint) {
+      if (data.length === 0) {
+        return res.status(404).json({
+          success: false,
+          error: `Cabang transit "${pathBranch}" tidak ditemukan.`,
+          available_endpoints: {
+            all: 'https://highlanderstay.com/api/v1/transit/available-rooms',
+            greenville: 'https://highlanderstay.com/api/v1/transit/available-rooms/greenville',
+            palembang: 'https://highlanderstay.com/api/v1/transit/available-rooms/palembang',
+          },
+        });
+      }
+      const branchObj = data[0];
+      return res.json({
+        success: true,
+        generated_at: `${defaultDate}T${defaultTime}:00+07:00`,
+        pricing_context: {
+          check_in_date: checkInDate,
+          check_in_time: checkInTime,
+          timezone: 'Asia/Jakarta (WIB)',
+        },
+        branch: branchObj.name,
+        summary: {
+          total_rooms: branchObj.total_rooms_count,
+          total_available_rooms: branchObj.available_rooms_count,
+          total_occupied_rooms: branchObj.occupied_rooms_count,
+        },
+        data: branchObj,
+      });
+    }
+
     res.json({
       success: true,
       generated_at: `${defaultDate}T${defaultTime}:00+07:00`,
@@ -3761,6 +3799,10 @@ app.get(['/api/v1/transit/available-rooms', '/api/transit/available-rooms'], asy
         check_in_date: checkInDate,
         check_in_time: checkInTime,
         timezone: 'Asia/Jakarta (WIB)',
+      },
+      branch_endpoints: {
+        greenville: 'https://highlanderstay.com/api/v1/transit/available-rooms/greenville',
+        palembang: 'https://highlanderstay.com/api/v1/transit/available-rooms/palembang',
       },
       summary: {
         total_branches: data.length,
