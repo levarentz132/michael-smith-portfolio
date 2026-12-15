@@ -3541,6 +3541,241 @@ app.get('/api/transit/rooms', async (req, res) => {
   }
 });
 
+// GET AI-Ready Transit Available Rooms API (OpenKos-compatible schema grouped by branch)
+app.get(['/api/v1/transit/available-rooms', '/api/transit/available-rooms'], async (req, res) => {
+  try {
+    const branchQuery = String(req.query.branch || req.query.branch_id || '').trim().toLowerCase();
+    const durationFilter = req.query.duration ? Number(req.query.duration) : null;
+    const includeSoldOut = !['0', 'false', 'no'].includes(String(req.query.include_sold_out || 'true').toLowerCase());
+
+    // Current WIB (UTC+7) date & time as default pricing context
+    const nowWib = new Date(Date.now() + 7 * 60 * 60 * 1000);
+    const pad = (n) => String(n).padStart(2, '0');
+    const defaultDate = `${nowWib.getUTCFullYear()}-${pad(nowWib.getUTCMonth() + 1)}-${pad(nowWib.getUTCDate())}`;
+    const defaultTime = `${pad(nowWib.getUTCHours())}:${pad(nowWib.getUTCMinutes())}`;
+    const checkInDate = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.check_in_date || ''))
+      ? String(req.query.check_in_date)
+      : defaultDate;
+    const checkInTime = /^\d{2}:\d{2}$/.test(String(req.query.check_in_time || ''))
+      ? String(req.query.check_in_time)
+      : defaultTime;
+
+    let rooms = [];
+    let branches = [];
+    let pricingRules = [];
+    let activeOccupiedRoomIds = new Set();
+
+    try {
+      const [roomRows] = await pool.query(
+        `SELECT r.*, b.name AS branch_name, b.city AS branch_city, b.address AS branch_address, b.phone AS branch_phone
+         FROM transit_rooms r
+         LEFT JOIN transit_branches b ON b.id = r.branch_id
+         ORDER BY r.branch_id ASC, r.sort_order ASC, r.room_code ASC, r.id ASC`
+      );
+      rooms = roomRows.map((r) => ({
+        ...formatTransitRoomRow(r),
+        branch_city: r.branch_city || '',
+        branch_address: r.branch_address || '',
+        branch_phone: r.branch_phone || '',
+      }));
+
+      const [branchRows] = await pool.query('SELECT * FROM transit_branches WHERE is_active = 1 ORDER BY id ASC');
+      branches = branchRows;
+
+      const [ruleRows] = await pool.query('SELECT * FROM transit_pricing_rules WHERE is_active = 1 ORDER BY priority DESC, id DESC');
+      pricingRules = ruleRows;
+
+      const [activeRows] = await pool.query(
+        "SELECT DISTINCT room_id FROM transit_bookings WHERE status = 'checked_in' AND room_id IS NOT NULL"
+      );
+      activeOccupiedRoomIds = new Set(activeRows.map((r) => Number(r.room_id)));
+    } catch (dbErr) {
+      if (!isDbConnRefused(dbErr)) throw dbErr;
+      rooms = localTransitMemory.rooms;
+    }
+
+    const toSlug = (str) =>
+      String(str || '')
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, '-')
+        .replace(/^-+|-+$/g, '');
+
+    const toAbsoluteImage = (img) => {
+      if (!img) return null;
+      if (/^https?:\/\//i.test(img)) return img;
+      return `https://highlanderstay.com/${String(img).replace(/^\/+/, '')}`;
+    };
+
+    const buildRates = (room) => {
+      const durations = [3, 6, 12, 24];
+      return durations
+        .filter((h) => !durationFilter || h === durationFilter)
+        .map((h) => {
+          const resolved = resolveDynamicTransitPrice(room, h, checkInDate, checkInTime, pricingRules);
+          return {
+            duration_hours: h,
+            label: `${h} Jam`,
+            amount: Number(resolved.price || 0),
+            billing_interval: h,
+            billing_unit: 'hour',
+            applied_rule: resolved.appliedRuleName || null,
+          };
+        })
+        .filter((rt) => rt.amount > 0);
+    };
+
+    // Group rooms by branch
+    const branchMap = new Map();
+
+    // Seed from active branches first
+    for (const b of branches) {
+      branchMap.set(`branch-${b.id}`, {
+        id: Number(b.id),
+        name: b.name,
+        slug: toSlug(b.name),
+        canonical_slug: toSlug(b.name),
+        canonical_id: `TRANSIT_BRANCH_${b.id}`,
+        city: b.city || '',
+        address: b.address || '',
+        phone: b.phone || '',
+        rooms: [],
+      });
+    }
+
+    for (const r of rooms) {
+      const key = r.branch_id ? `branch-${r.branch_id}` : `loc-${toSlug(r.branch_name || r.location || 'umum')}`;
+      if (!branchMap.has(key)) {
+        const bName = r.branch_name || r.location || 'Highlanderstay Transit';
+        branchMap.set(key, {
+          id: r.branch_id ? Number(r.branch_id) : 0,
+          name: bName,
+          slug: toSlug(bName),
+          canonical_slug: toSlug(bName),
+          canonical_id: r.branch_id ? `TRANSIT_BRANCH_${r.branch_id}` : `TRANSIT_${toSlug(bName).toUpperCase()}`,
+          city: r.branch_city || r.location || '',
+          address: r.branch_address || r.address || '',
+          phone: r.branch_phone || r.whatsapp_number || '',
+          rooms: [],
+        });
+      }
+      branchMap.get(key).rooms.push(r);
+    }
+
+    let data = Array.from(branchMap.values())
+      .filter((b) => b.rooms.length > 0)
+      .map((b) => {
+        const sample = b.rooms.find((r) => r.is_featured) || b.rooms[0];
+        const availableRoomObjs = [];
+        let occupiedCount = 0;
+        let dirtyCount = 0;
+        let maintenanceCount = 0;
+
+        for (const r of b.rooms) {
+          const isOccupied = activeOccupiedRoomIds.has(Number(r.id)) || r.room_status === 'occupied';
+          const isDirty = !isOccupied && r.room_status === 'dirty';
+          const isMaint = !isOccupied && (!r.is_available || r.room_status === 'maintenance');
+
+          if (isOccupied) occupiedCount += 1;
+          else if (isDirty) dirtyCount += 1;
+          else if (isMaint) maintenanceCount += 1;
+          else availableRoomObjs.push(r);
+        }
+
+        const branchRates = buildRates(sample);
+        const minRate = branchRates.length > 0 ? branchRates[0] : null;
+        const activeRule = branchRates.find((rt) => rt.applied_rule)?.applied_rule || null;
+        const imageUrls = Array.from(
+          new Set(
+            [sample.image, ...(Array.isArray(sample.images) ? sample.images : [])]
+              .map(toAbsoluteImage)
+              .filter(Boolean)
+          )
+        );
+
+        const availCount = availableRoomObjs.length;
+        const availabilityStatus =
+          availCount > 0 ? `Ready ${availCount} kamar` : 'Penuh (0 kamar tersedia)';
+        const priceRange = minRate
+          ? `Mulai Rp ${Number(minRate.amount).toLocaleString('id-ID')}/${minRate.duration_hours} jam`
+          : 'Hubungi admin';
+
+        return {
+          id: b.id,
+          name: b.name,
+          slug: b.slug,
+          canonical_slug: b.canonical_slug,
+          canonical_id: b.canonical_id,
+          city: b.city || sample.location || '',
+          location: sample.location || b.city || b.name,
+          address: b.address || sample.address || '',
+          phone: b.phone || sample.whatsapp_number || '',
+          booking_url: 'https://highlanderstay.com/transit',
+          description: sample.description || `Kamar transit nyaman & privat di ${b.name} (paket 3, 6, 12, dan 24 jam).`,
+          image_url: imageUrls[0] || null,
+          image_urls: imageUrls,
+          total_rooms_count: b.rooms.length,
+          available_rooms_count: availCount,
+          occupied_rooms_count: occupiedCount,
+          dirty_rooms_count: dirtyCount,
+          maintenance_rooms_count: maintenanceCount,
+          availability_status: availabilityStatus,
+          price_range: priceRange,
+          active_pricing_rule: activeRule,
+          rates: branchRates,
+          facilities: Array.isArray(sample.facilities) ? sample.facilities : [],
+          available_rooms: availableRoomObjs.map((r) => r.room_code || r.name),
+          available_room_details: availableRoomObjs.map((r) => ({
+            id: r.id,
+            room_code: r.room_code || `TR-${String(r.id).padStart(3, '0')}`,
+            name: r.name,
+            slug: r.slug,
+            room_type: r.room_type,
+            capacity: Number(r.capacity || 2),
+            size_sqm: Number(r.size_sqm || 18),
+            room_status: 'available',
+            rates: buildRates(r),
+            image_url: toAbsoluteImage(r.image),
+          })),
+        };
+      });
+
+    if (branchQuery) {
+      data = data.filter((b) => {
+        const hay = `${b.id} ${b.name} ${b.slug} ${b.city} ${b.location}`.toLowerCase();
+        return hay.includes(branchQuery);
+      });
+    }
+
+    if (!includeSoldOut) {
+      data = data.filter((b) => b.available_rooms_count > 0);
+    }
+
+    const totalRooms = data.reduce((sum, b) => sum + b.total_rooms_count, 0);
+    const totalAvailable = data.reduce((sum, b) => sum + b.available_rooms_count, 0);
+    const totalOccupied = data.reduce((sum, b) => sum + b.occupied_rooms_count, 0);
+
+    res.json({
+      success: true,
+      generated_at: `${defaultDate}T${defaultTime}:00+07:00`,
+      pricing_context: {
+        check_in_date: checkInDate,
+        check_in_time: checkInTime,
+        timezone: 'Asia/Jakarta (WIB)',
+      },
+      summary: {
+        total_branches: data.length,
+        total_rooms: totalRooms,
+        total_available_rooms: totalAvailable,
+        total_occupied_rooms: totalOccupied,
+      },
+      data,
+    });
+  } catch (err) {
+    console.error('Error in GET /api/v1/transit/available-rooms:', err);
+    res.status(500).json({ success: false, error: 'Gagal memuat data ketersediaan kamar transit.' });
+  }
+});
+
 // POST Create Transit Room (Manager Only)
 app.post('/api/transit/rooms', requireTransitAdmin, requireTransitManager, async (req, res) => {
   try {
