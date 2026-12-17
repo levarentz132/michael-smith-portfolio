@@ -4798,7 +4798,8 @@ app.patch('/api/transit/bookings/:id', requireTransitAdmin, async (req, res) => 
     const bookingId = Number(req.params.id);
     const {
       status, payment_status, payment_method, notes, guest_id_number, extend_hours,
-      check_in_date, check_in_time, adjust_to_checkin_time
+      check_in_date, check_in_time, check_out_at, adjust_to_checkin_time,
+      guest_name, guest_phone, guest_email, amount, duration_hours, promo_reason
     } = req.body;
     const [existing] = await pool.query('SELECT * FROM transit_bookings WHERE id = ?', [bookingId]);
     if (existing.length === 0) return res.status(404).json({ error: 'Pesanan transit tidak ditemukan.' });
@@ -4823,6 +4824,10 @@ app.patch('/api/transit/bookings/:id', requireTransitAdmin, async (req, res) => 
     const formatDateTimeShort = (dt) => `${formatDateOnly(dt)} ${formatTimeOnly(dt)}`;
     const formatDateTimeSql = (dt) => `${formatDateTimeShort(dt)}:${pad(dt.getSeconds())}`;
 
+    let nextGuestName = prev.guest_name;
+    let nextGuestPhone = prev.guest_phone;
+    let nextGuestEmail = prev.guest_email;
+    let nextPromoReason = prev.promo_reason;
     let nextDuration = Number(prev.duration_hours);
     let nextAmount = Number(prev.amount);
     let nextCheckInDate = prev.check_in_date;
@@ -4833,8 +4838,42 @@ app.patch('/api/transit/bookings/:id', requireTransitAdmin, async (req, res) => 
 
     const nextStatus = status !== undefined ? status : prev.status;
     const isCashier = String(req.transitAdmin?.role || '').toLowerCase() === 'cashier';
+    const hasAdminHistoryFields =
+      guest_name !== undefined ||
+      guest_phone !== undefined ||
+      guest_email !== undefined ||
+      amount !== undefined ||
+      duration_hours !== undefined ||
+      check_out_at !== undefined ||
+      promo_reason !== undefined;
+
+    if (isCashier && hasAdminHistoryFields) {
+      return res.status(403).json({ error: 'Akses ditolak. Hanya Admin/Owner yang diizinkan mengubah nominal, nama tamu, atau riwayat pembayaran.' });
+    }
     if (isCashier && prev.payment_status === 'paid' && payment_status === 'unpaid') {
       return res.status(403).json({ error: 'FO / Cashier tidak diizinkan mengubah status Lunas kembali menjadi Unpaid.' });
+    }
+
+    // Apply Admin/Owner direct history & payment edits
+    if (!isCashier) {
+      if (guest_name !== undefined && String(guest_name).trim()) {
+        nextGuestName = String(guest_name).trim();
+      }
+      if (guest_phone !== undefined && String(guest_phone).trim()) {
+        nextGuestPhone = String(guest_phone).trim();
+      }
+      if (guest_email !== undefined) {
+        nextGuestEmail = String(guest_email).trim() || null;
+      }
+      if (amount !== undefined && amount !== '' && !isNaN(Number(amount)) && Number(amount) >= 0) {
+        nextAmount = Math.round(Number(amount));
+      }
+      if (duration_hours !== undefined && !isNaN(Number(duration_hours)) && Number(duration_hours) > 0) {
+        nextDuration = Number(duration_hours);
+      }
+      if (promo_reason !== undefined) {
+        nextPromoReason = String(promo_reason).trim() || null;
+      }
     }
     const setCheckInNow = nextStatus === 'checked_in' && prev.status !== 'checked_in';
     const setCheckOutNow = nextStatus === 'checked_out' && prev.status !== 'checked_out';
@@ -4909,9 +4948,15 @@ app.patch('/api/transit/bookings/:id', requireTransitAdmin, async (req, res) => 
       } catch {}
     }
 
+    // If Admin explicitly provided a custom check_out_at string, respect it after auto-adjustments
+    if (!isCashier && check_out_at !== undefined && String(check_out_at).trim()) {
+      nextCheckOutAt = String(check_out_at).trim();
+    }
+
     await pool.query(
       `UPDATE transit_bookings
-       SET status = ?, payment_status = ?, payment_method = ?, notes = ?, guest_id_number = ?,
+       SET status = ?, payment_status = ?, payment_method = ?, notes = ?,
+           guest_name = ?, guest_phone = ?, guest_email = ?, guest_id_number = ?, promo_reason = ?,
            duration_hours = ?, amount = ?, check_in_date = ?, check_in_time = ?, check_out_at = ?, handled_by = ?,
            actual_check_in = CASE
              WHEN ? IS NOT NULL THEN ?
@@ -4925,7 +4970,11 @@ app.patch('/api/transit/bookings/:id', requireTransitAdmin, async (req, res) => 
         payment_status !== undefined ? payment_status : prev.payment_status,
         payment_method !== undefined ? payment_method : prev.payment_method,
         nextNotes,
+        nextGuestName,
+        nextGuestPhone,
+        nextGuestEmail,
         guest_id_number !== undefined ? guest_id_number : prev.guest_id_number,
+        nextPromoReason,
         nextDuration,
         nextAmount,
         nextCheckInDate,

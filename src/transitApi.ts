@@ -483,7 +483,23 @@ export async function fetchTransitBookings(
 export async function updateTransitBooking(
   token: string,
   bookingId: number,
-  payload: Partial<Pick<TransitBooking, 'status' | 'payment_status' | 'payment_method' | 'notes' | 'guest_id_number'>> & {
+  payload: Partial<
+    Pick<
+      TransitBooking,
+      | 'status'
+      | 'payment_status'
+      | 'payment_method'
+      | 'notes'
+      | 'guest_name'
+      | 'guest_phone'
+      | 'guest_email'
+      | 'guest_id_number'
+      | 'amount'
+      | 'duration_hours'
+      | 'check_out_at'
+      | 'promo_reason'
+    >
+  > & {
     extend_hours?: number;
     check_in_date?: string;
     check_in_time?: string;

@@ -282,6 +282,78 @@ export const TransitDashboardPage: React.FC = () => {
   const [extendTimeHours, setExtendTimeHours] = useState<number>(3);
   const [savingExtendTime, setSavingExtendTime] = useState(false);
 
+  // Admin-Only Edit History / Payment Modal
+  const [editingHistoryBooking, setEditingHistoryBooking] = useState<TransitBooking | null>(null);
+  const [savingHistoryEdit, setSavingHistoryEdit] = useState(false);
+  const [historyEditForm, setHistoryEditForm] = useState({
+    guest_name: '',
+    guest_phone: '',
+    guest_email: '',
+    guest_id_number: '',
+    amount: 0,
+    payment_method: 'qris',
+    payment_status: 'paid' as TransitBooking['payment_status'],
+    status: 'checked_out' as TransitBooking['status'],
+    duration_hours: 3,
+    check_in_date: '',
+    check_in_time: '',
+    check_out_at: '',
+    promo_reason: '',
+    notes: '',
+  });
+
+  const openEditHistoryBooking = (b: TransitBooking) => {
+    if (!isManager) return;
+    setEditingHistoryBooking(b);
+    setHistoryEditForm({
+      guest_name: b.guest_name || '',
+      guest_phone: b.guest_phone || '',
+      guest_email: b.guest_email || '',
+      guest_id_number: b.guest_id_number || '',
+      amount: Number(b.amount || 0),
+      payment_method: b.payment_method || 'qris',
+      payment_status: b.payment_status || 'paid',
+      status: b.status || 'checked_out',
+      duration_hours: Number(b.duration_hours || 3),
+      check_in_date: b.check_in_date || '',
+      check_in_time: b.check_in_time || '',
+      check_out_at: b.check_out_at || '',
+      promo_reason: b.promo_reason || '',
+      notes: b.notes || '',
+    });
+  };
+
+  const handleSaveHistoryEdit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!adminSession?.token || !editingHistoryBooking || !isManager) return;
+    setSavingHistoryEdit(true);
+    try {
+      await updateTransitBooking(adminSession.token, editingHistoryBooking.id, {
+        guest_name: historyEditForm.guest_name.trim(),
+        guest_phone: historyEditForm.guest_phone.trim(),
+        guest_email: historyEditForm.guest_email.trim() || null,
+        guest_id_number: historyEditForm.guest_id_number.trim() || null,
+        amount: Number(historyEditForm.amount || 0),
+        payment_method: historyEditForm.payment_method,
+        payment_status: historyEditForm.payment_status,
+        status: historyEditForm.status,
+        duration_hours: Number(historyEditForm.duration_hours || 3),
+        check_in_date: historyEditForm.check_in_date,
+        check_in_time: historyEditForm.check_in_time,
+        check_out_at: historyEditForm.check_out_at.trim() || null,
+        promo_reason: historyEditForm.promo_reason.trim() || null,
+        notes: historyEditForm.notes.trim() || null,
+      });
+      showToast(`Riwayat transaksi ${editingHistoryBooking.reference} berhasil diperbarui.`);
+      setEditingHistoryBooking(null);
+      await loadAllData();
+    } catch (err: any) {
+      showToast(err.message || 'Gagal memperbarui riwayat transaksi.');
+    } finally {
+      setSavingHistoryEdit(false);
+    }
+  };
+
   const openExtendTimeModal = (booking: TransitBooking) => {
     setExtendTimeBooking(booking);
     setExtendTimeHours(3);
@@ -2114,6 +2186,17 @@ export const TransitDashboardPage: React.FC = () => {
                         </div>
 
                         <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                          {isManager && (
+                            <button
+                              type="button"
+                              onClick={() => openEditHistoryBooking(b)}
+                              className="px-2.5 py-1.5 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-300 text-[11px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                              title="Edit Riwayat & Pembayaran (Admin Only)"
+                            >
+                              <Edit3 size={13} />
+                              <span>Edit</span>
+                            </button>
+                          )}
                           <button
                             type="button"
                             onClick={() => setReceiptBooking(b)}
@@ -4040,6 +4123,246 @@ export const TransitDashboardPage: React.FC = () => {
             </div>
           );
         })()}
+      </AnimatePresence>
+
+      {/* Admin-Only Edit History / Payment Modal */}
+      <AnimatePresence>
+        {editingHistoryBooking && isManager && (
+          <div className="fixed inset-0 z-[95] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.96, y: 12 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.96, y: 12 }}
+              className="w-full max-w-xl max-h-[92vh] overflow-y-auto rounded-3xl bg-[#0e1424] border border-amber-500/35 p-5 sm:p-6 shadow-2xl"
+            >
+              <div className="flex items-center justify-between border-b border-white/10 pb-3 mb-4">
+                <div>
+                  <h3 className="text-sm font-black text-white flex items-center gap-2">
+                    <Edit3 size={16} className="text-amber-400" />
+                    <span>Edit History &amp; Pembayaran (Admin)</span>
+                  </h3>
+                  <p className="text-[11px] text-slate-400 mt-0.5">
+                    {editingHistoryBooking.reference} • {editingHistoryBooking.room_name}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setEditingHistoryBooking(null)}
+                  className="w-8 h-8 rounded-full bg-white/10 text-slate-300 hover:text-white flex items-center justify-center cursor-pointer"
+                >
+                  <X size={15} />
+                </button>
+              </div>
+
+              <form onSubmit={handleSaveHistoryEdit} className="space-y-4 text-xs">
+                {/* Guest Identity */}
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-[11px] font-bold text-slate-300 block mb-1">Nama Tamu *</label>
+                    <input
+                      type="text"
+                      required
+                      value={historyEditForm.guest_name}
+                      onChange={(e) => setHistoryEditForm((f) => ({ ...f, guest_name: e.target.value }))}
+                      className="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/15 text-white focus:outline-none focus:border-amber-400"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-bold text-slate-300 block mb-1">No. HP / WhatsApp *</label>
+                    <input
+                      type="text"
+                      required
+                      value={historyEditForm.guest_phone}
+                      onChange={(e) => setHistoryEditForm((f) => ({ ...f, guest_phone: e.target.value }))}
+                      className="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/15 text-white focus:outline-none focus:border-amber-400"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-bold text-slate-300 block mb-1">Email (Opsional)</label>
+                    <input
+                      type="email"
+                      value={historyEditForm.guest_email}
+                      onChange={(e) => setHistoryEditForm((f) => ({ ...f, guest_email: e.target.value }))}
+                      className="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/15 text-white focus:outline-none focus:border-amber-400"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-bold text-slate-300 block mb-1">NIK / KTP</label>
+                    <input
+                      type="text"
+                      value={historyEditForm.guest_id_number}
+                      onChange={(e) => setHistoryEditForm((f) => ({ ...f, guest_id_number: e.target.value }))}
+                      className="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/15 font-mono text-white focus:outline-none focus:border-amber-400"
+                    />
+                  </div>
+                </div>
+
+                {/* Payment Details */}
+                <div className="p-3.5 rounded-2xl bg-amber-500/[0.06] border border-amber-500/25 space-y-3">
+                  <p className="text-[11px] font-black text-amber-300 uppercase tracking-wider">Detail Pembayaran</p>
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div>
+                      <label className="text-[11px] font-bold text-slate-300 block mb-1">Nominal (Rp) *</label>
+                      <input
+                        type="number"
+                        min={0}
+                        step={1000}
+                        required
+                        value={historyEditForm.amount}
+                        onChange={(e) => setHistoryEditForm((f) => ({ ...f, amount: Number(e.target.value) }))}
+                        className="w-full px-3 py-2 rounded-xl bg-black/40 border border-amber-400/50 font-mono font-bold text-amber-300 focus:outline-none focus:border-amber-400"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-[11px] font-bold text-slate-300 block mb-1">Metode Bayar</label>
+                      <select
+                        value={historyEditForm.payment_method}
+                        onChange={(e) => setHistoryEditForm((f) => ({ ...f, payment_method: e.target.value }))}
+                        className="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/15 text-white focus:outline-none focus:border-amber-400"
+                      >
+                        <option value="qris" className="bg-[#0e1424]">QRIS</option>
+                        <option value="cash" className="bg-[#0e1424]">Cash / Tunai</option>
+                        <option value="transfer" className="bg-[#0e1424]">Transfer Bank</option>
+                        <option value="doku" className="bg-[#0e1424]">DOKU Online</option>
+                        <option value="edc" className="bg-[#0e1424]">EDC / Kartu</option>
+                        <option value="whatsapp" className="bg-[#0e1424]">WhatsApp</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="text-[11px] font-bold text-slate-300 block mb-1">Status Pembayaran</label>
+                      <select
+                        value={historyEditForm.payment_status}
+                        onChange={(e) =>
+                          setHistoryEditForm((f) => ({
+                            ...f,
+                            payment_status: e.target.value as TransitBooking['payment_status'],
+                          }))
+                        }
+                        className="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/15 text-white focus:outline-none focus:border-amber-400"
+                      >
+                        <option value="paid" className="bg-[#0e1424]">LUNAS (Paid)</option>
+                        <option value="unpaid" className="bg-[#0e1424]">BELUM BAYAR (Unpaid)</option>
+                        <option value="refunded" className="bg-[#0e1424]">REFUNDED</option>
+                      </select>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Time & Status Details */}
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+                  <div>
+                    <label className="text-[11px] font-bold text-slate-300 block mb-1">Durasi (Jam)</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={168}
+                      required
+                      value={historyEditForm.duration_hours}
+                      onChange={(e) =>
+                        setHistoryEditForm((f) => ({ ...f, duration_hours: Math.max(1, Number(e.target.value) || 1) }))
+                      }
+                      className="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/15 font-mono text-white focus:outline-none focus:border-amber-400"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-bold text-slate-300 block mb-1">Tgl Check-In</label>
+                    <input
+                      type="date"
+                      required
+                      value={historyEditForm.check_in_date}
+                      onChange={(e) => setHistoryEditForm((f) => ({ ...f, check_in_date: e.target.value }))}
+                      className="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/15 text-white focus:outline-none focus:border-amber-400"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-bold text-slate-300 block mb-1">Jam Check-In</label>
+                    <input
+                      type="time"
+                      required
+                      value={historyEditForm.check_in_time}
+                      onChange={(e) => setHistoryEditForm((f) => ({ ...f, check_in_time: e.target.value }))}
+                      className="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/15 text-white focus:outline-none focus:border-amber-400"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-bold text-slate-300 block mb-1">Status Pesanan</label>
+                    <select
+                      value={historyEditForm.status}
+                      onChange={(e) =>
+                        setHistoryEditForm((f) => ({ ...f, status: e.target.value as TransitBooking['status'] }))
+                      }
+                      className="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/15 text-white focus:outline-none focus:border-amber-400"
+                    >
+                      <option value="checked_out" className="bg-[#0e1424]">Checked-Out</option>
+                      <option value="cancelled" className="bg-[#0e1424]">Cancelled</option>
+                      <option value="checked_in" className="bg-[#0e1424]">Checked-In</option>
+                      <option value="confirmed" className="bg-[#0e1424]">Confirmed</option>
+                      <option value="pending" className="bg-[#0e1424]">Pending</option>
+                    </select>
+                  </div>
+                </div>
+
+                <div>
+                  <label className="text-[11px] font-bold text-slate-300 block mb-1">
+                    Waktu Check-Out (Format: YYYY-MM-DD HH:mm)
+                  </label>
+                  <input
+                    type="text"
+                    value={historyEditForm.check_out_at}
+                    onChange={(e) => setHistoryEditForm((f) => ({ ...f, check_out_at: e.target.value }))}
+                    placeholder="2026-12-17 18:00"
+                    className="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/15 font-mono text-white focus:outline-none focus:border-amber-400"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="text-[11px] font-bold text-slate-300 block mb-1">Alasan Promo (Opsional)</label>
+                    <input
+                      type="text"
+                      value={historyEditForm.promo_reason}
+                      onChange={(e) => setHistoryEditForm((f) => ({ ...f, promo_reason: e.target.value }))}
+                      placeholder="Misal: Diskon member / koreksi tarif"
+                      className="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/15 text-white focus:outline-none focus:border-amber-400"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[11px] font-bold text-slate-300 block mb-1">Catatan</label>
+                    <input
+                      type="text"
+                      value={historyEditForm.notes}
+                      onChange={(e) => setHistoryEditForm((f) => ({ ...f, notes: e.target.value }))}
+                      placeholder="Catatan tambahan..."
+                      className="w-full px-3 py-2 rounded-xl bg-black/40 border border-white/15 text-white focus:outline-none focus:border-amber-400"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2 pt-3 border-t border-white/10">
+                  <button
+                    type="button"
+                    onClick={() => setEditingHistoryBooking(null)}
+                    className="flex-1 py-2.5 rounded-xl bg-white/5 hover:bg-white/10 text-xs font-bold text-slate-300 cursor-pointer"
+                  >
+                    Batal
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={savingHistoryEdit}
+                    className="flex-1 py-2.5 rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-slate-950 font-black text-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50 shadow-lg shadow-amber-500/20"
+                  >
+                    {savingHistoryEdit ? (
+                      <RefreshCw size={13} className="animate-spin" />
+                    ) : (
+                      <CheckCircle2 size={14} />
+                    )}
+                    <span>{savingHistoryEdit ? 'Menyimpan...' : 'Simpan Perubahan'}</span>
+                  </button>
+                </div>
+              </form>
+            </motion.div>
+          </div>
+        )}
       </AnimatePresence>
 
       {/* Front Office Add Time Modal */}
