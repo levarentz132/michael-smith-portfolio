@@ -4268,15 +4268,22 @@ app.get('/api/transit/my-bookings', async (req, res) => {
       const conditions = [];
       const params = [];
       if (phoneTail) {
-        conditions.push("REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(guest_phone, ''), '+', ''), '-', ''), ' ', ''), '.', '') LIKE ?");
+        conditions.push("REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(tb.guest_phone, ''), '+', ''), '-', ''), ' ', ''), '.', '') LIKE ?");
         params.push(`%${phoneTail}`);
       }
       if (rawEmail) {
-        conditions.push('LOWER(COALESCE(guest_email, "")) = ?');
+        conditions.push('LOWER(COALESCE(tb.guest_email, "")) = ?');
         params.push(rawEmail);
       }
       const [rows] = await pool.query(
-        `SELECT * FROM transit_bookings WHERE ${conditions.join(' OR ')} ORDER BY created_at DESC LIMIT 100`,
+        `SELECT tb.*,
+                COALESCE(NULLIF(br.phone, ''), NULLIF(tr.whatsapp_number, '')) AS whatsapp_number
+         FROM transit_bookings tb
+         LEFT JOIN transit_rooms tr ON tr.id = tb.room_id
+         LEFT JOIN transit_branches br ON br.id = COALESCE(tb.branch_id, tr.branch_id)
+         WHERE ${conditions.join(' OR ')}
+         ORDER BY tb.created_at DESC
+         LIMIT 100`,
         params
       );
       return res.json(rows);

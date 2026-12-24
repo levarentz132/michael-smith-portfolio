@@ -86,6 +86,7 @@ export interface TransitBooking {
   status: 'pending' | 'confirmed' | 'checked_in' | 'checked_out' | 'cancelled';
   source?: 'website' | 'walk_in' | 'whatsapp' | 'phone' | string;
   handled_by?: string | null;
+  whatsapp_number?: string | null;
   notes: string | null;
   created_at: string;
   updated_at?: string;

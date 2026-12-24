@@ -17,6 +17,7 @@ import {
   Check,
   Ticket,
   Wallet,
+  MessageCircle,
 } from 'lucide-react';
 import { Navbar } from './Navbar';
 import { LoginModal } from './LoginModal';
@@ -140,6 +141,22 @@ export const MyTransitBookingsPage: React.FC<MyTransitBookingsPageProps> = ({
     navigator.clipboard?.writeText(ref).catch(() => {});
     setCopiedRef(ref);
     setTimeout(() => setCopiedRef(null), 1800);
+  };
+
+  const buildAdminWhatsappUrl = (b: TransitBooking) => {
+    const pickValidWa = (raw?: string | null) => {
+      const digits = String(raw || '').replace(/\D/g, '');
+      if (digits.length < 9 || digits === '6281234567890' || digits === '628123456789') return '';
+      if (digits.startsWith('0')) return `62${digits.slice(1)}`;
+      if (digits.startsWith('8')) return `62${digits}`;
+      return digits;
+    };
+    const waNumber =
+      pickValidWa(b.whatsapp_number) ||
+      pickValidWa(settings?.whatsapp_number) ||
+      '6281806236581';
+    const text = `Halo Admin Highlanderstay Transit,\n\nSaya ingin menanyakan / konfirmasi pesanan transit saya:\n• Kode Booking: ${b.reference}\n• Cabang/Kamar: ${b.location || b.room_name}\n• Paket: ${b.duration_hours} Jam\n• Check-In: ${b.check_in_date} jam ${b.check_in_time}\n• Status Pembayaran: ${b.payment_status === 'paid' ? 'LUNAS' : 'BELUM LUNAS'}\n• Nama: ${b.guest_name}\n\nMohon bantuannya ya Kak.`;
+    return `https://wa.me/${waNumber}?text=${encodeURIComponent(text)}`;
   };
 
   const filteredBookings = useMemo(() => {
@@ -310,6 +327,18 @@ export const MyTransitBookingsPage: React.FC<MyTransitBookingsPageProps> = ({
                     <strong className="text-emerald-400">✓ LUNAS ({formatRp(activeTicket.amount)})</strong>
                   </div>
                 </div>
+
+                <div className="flex justify-end pt-1">
+                  <a
+                    href={buildAdminWhatsappUrl(activeTicket)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-4 py-2 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-300 text-xs font-bold inline-flex items-center gap-1.5 transition-colors"
+                  >
+                    <MessageCircle size={14} />
+                    <span>Hubungi Admin (WA)</span>
+                  </a>
+                </div>
               </div>
             )}
 
@@ -471,38 +500,50 @@ export const MyTransitBookingsPage: React.FC<MyTransitBookingsPageProps> = ({
                           Metode: <strong className="text-slate-200 uppercase">{b.payment_method || 'DOKU'}</strong>
                         </span>
 
-                        {!isPaid && b.status !== 'cancelled' ? (
-                          <div className="flex items-center gap-2">
-                            <button
-                              type="button"
-                              disabled={checkingRef === b.reference}
-                              onClick={() => handleCheckStatus(b.reference)}
-                              className="px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-bold text-slate-200 cursor-pointer disabled:opacity-50"
-                            >
-                              {checkingRef === b.reference ? 'Mengecek...' : 'Cek Status'}
-                            </button>
-                            {dokuConfigured && (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <a
+                            href={buildAdminWhatsappUrl(b)}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="px-3.5 py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-300 font-bold text-xs inline-flex items-center gap-1.5 transition-colors"
+                          >
+                            <MessageCircle size={13} />
+                            <span>Hubungi Admin</span>
+                          </a>
+
+                          {!isPaid && b.status !== 'cancelled' ? (
+                            <>
                               <button
                                 type="button"
-                                disabled={payingRef === b.reference}
-                                onClick={() => handlePayViaDoku(b.reference)}
-                                className="px-4 py-2 rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-slate-950 font-black text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                                disabled={checkingRef === b.reference}
+                                onClick={() => handleCheckStatus(b.reference)}
+                                className="px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-bold text-slate-200 cursor-pointer disabled:opacity-50"
                               >
-                                {payingRef === b.reference ? (
-                                  <RefreshCw size={13} className="animate-spin" />
-                                ) : (
-                                  <ExternalLink size={13} />
-                                )}
-                                <span>{payingRef === b.reference ? 'Membuka DOKU...' : 'Bayar via DOKU'}</span>
+                                {checkingRef === b.reference ? 'Mengecek...' : 'Cek Status'}
                               </button>
-                            )}
-                          </div>
-                        ) : isPaid ? (
-                          <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-400">
-                            <CheckCircle2 size={14} />
-                            <span>Siap Check-In — Tunjukkan Kode {b.reference}</span>
-                          </span>
-                        ) : null}
+                              {dokuConfigured && (
+                                <button
+                                  type="button"
+                                  disabled={payingRef === b.reference}
+                                  onClick={() => handlePayViaDoku(b.reference)}
+                                  className="px-4 py-2 rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-slate-950 font-black text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+                                >
+                                  {payingRef === b.reference ? (
+                                    <RefreshCw size={13} className="animate-spin" />
+                                  ) : (
+                                    <ExternalLink size={13} />
+                                  )}
+                                  <span>{payingRef === b.reference ? 'Membuka DOKU...' : 'Bayar via DOKU'}</span>
+                                </button>
+                              )}
+                            </>
+                          ) : isPaid ? (
+                            <span className="inline-flex items-center gap-1 text-xs font-bold text-emerald-400">
+                              <CheckCircle2 size={14} />
+                              <span>Siap Check-In</span>
+                            </span>
+                          ) : null}
+                        </div>
                       </div>
                     </div>
                   );
