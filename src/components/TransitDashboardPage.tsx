@@ -59,6 +59,7 @@ import {
   deleteTransitAdminUser,
   fetchTransitBranches,
   createTransitBranch,
+  updateTransitBranch,
   deleteTransitBranch,
   fetchTransitPricingRules,
   createTransitPricingRule,
@@ -233,6 +234,7 @@ export const TransitDashboardPage: React.FC = () => {
   const [branchPriceDrafts, setBranchPriceDrafts] = useState<
     Record<string, { price_3h: number; price_6h: number; price_12h: number; price_24h: number }>
   >({});
+  const [branchWaDrafts, setBranchWaDrafts] = useState<Record<string, string>>({});
   const [savingBranchPriceKey, setSavingBranchPriceKey] = useState<string | null>(null);
   const [selectedBranchFilter, setSelectedBranchFilter] = useState<string>('all');
   const [newBranchName, setNewBranchName] = useState('');
@@ -746,7 +748,26 @@ export const TransitDashboardPage: React.FC = () => {
     );
   };
 
+  const getBranchCurrentWa = (group: { key: string; rooms: TransitRoom[] }) => {
+    const branchId = group.rooms[0]?.branch_id ? Number(group.rooms[0].branch_id) : null;
+    const branchObj = branchId ? branches.find((b) => Number(b.id) === branchId) : null;
+    const branchPhone = String(branchObj?.phone || '').trim();
+    const roomWa = String(group.rooms[0]?.whatsapp_number || '').trim();
+    return branchPhone || roomWa || '';
+  };
+
+  const getBranchWaDraft = (group: { key: string; rooms: TransitRoom[] }) => {
+    if (branchWaDrafts[group.key] !== undefined) return branchWaDrafts[group.key];
+    return getBranchCurrentWa(group);
+  };
+
+  const isBranchWaDirty = (group: { key: string; rooms: TransitRoom[] }) => {
+    if (branchWaDrafts[group.key] === undefined) return false;
+    return branchWaDrafts[group.key].trim() !== getBranchCurrentWa(group).trim();
+  };
+
   const isBranchPriceDirty = (group: { key: string; rooms: TransitRoom[] }) => {
+    if (isBranchWaDirty(group)) return true;
     const d = branchPriceDrafts[group.key];
     if (!d) return hasBranchPriceMismatch(group);
     return group.rooms.some(
@@ -773,8 +794,15 @@ export const TransitDashboardPage: React.FC = () => {
   const handleSaveBranchPrice = async (group: { key: string; name: string; rooms: TransitRoom[] }) => {
     if (!adminSession?.token || group.rooms.length === 0) return;
     const d = getBranchPriceDraft(group);
+    const waDraft = getBranchWaDraft(group).trim();
+    const waChanged = isBranchWaDirty(group);
+    const branchId = group.rooms[0]?.branch_id ? Number(group.rooms[0].branch_id) : null;
+
     setSavingBranchPriceKey(group.key);
     try {
+      if (waChanged && branchId) {
+        await updateTransitBranch(adminSession.token, branchId, { phone: waDraft });
+      }
       await Promise.all(
         group.rooms.map((room) =>
           updateTransitRoom(adminSession.token, room.id, {
@@ -782,6 +810,7 @@ export const TransitDashboardPage: React.FC = () => {
             price_6h: Number(d.price_6h || 0),
             price_12h: Number(d.price_12h || 0),
             price_24h: Number(d.price_24h || 0),
+            ...(waChanged && waDraft ? { whatsapp_number: waDraft } : {}),
           })
         )
       );
@@ -790,10 +819,19 @@ export const TransitDashboardPage: React.FC = () => {
         delete next[group.key];
         return next;
       });
-      showToast(`Tarif ${group.rooms.length} kamar di ${group.name} berhasil diperbarui.`);
+      setBranchWaDrafts((prev) => {
+        const next = { ...prev };
+        delete next[group.key];
+        return next;
+      });
+      showToast(
+        waChanged
+          ? `Tarif & WhatsApp (${waDraft || '-'}) untuk ${group.name} berhasil diperbarui.`
+          : `Tarif ${group.rooms.length} kamar di ${group.name} berhasil diperbarui.`
+      );
       await loadAllData();
     } catch (err: any) {
-      showToast(err.message || 'Gagal menyimpan tarif cabang.');
+      showToast(err.message || 'Gagal menyimpan pengaturan cabang.');
     } finally {
       setSavingBranchPriceKey(null);
     }
@@ -2342,16 +2380,16 @@ export const TransitDashboardPage: React.FC = () => {
                 )}
               </div>
 
-              {/* Branch-Level Pricing Table (1 Row per Cabang) */}
+              {/* Branch-Level Pricing & WhatsApp Table (1 Row per Cabang) */}
               <div className="bg-[#0e1424] border border-white/10 rounded-2xl overflow-hidden shadow-xl">
                 <div className="px-4 py-3 bg-white/[0.04] border-b border-white/10 flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h3 className="text-sm font-black text-white flex items-center gap-2">
                       <Building2 size={15} className="text-amber-400" />
-                      <span>Atur Harga Standar per Cabang</span>
+                      <span>Atur Harga Standar &amp; WhatsApp per Cabang</span>
                     </h3>
                     <p className="text-[11px] text-slate-400 mt-0.5">
-                      Ubah 1 kali per cabang — otomatis diterapkan ke seluruh kamar di cabang tersebut.
+                      Ubah 1 kali per cabang — nomor WhatsApp konfirmasi &amp; tarif otomatis diterapkan ke seluruh kamar di cabang tersebut.
                     </p>
                   </div>
                   <button
@@ -2365,10 +2403,11 @@ export const TransitDashboardPage: React.FC = () => {
                 </div>
 
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse min-w-[740px]">
+                  <table className="w-full text-left border-collapse min-w-[900px]">
                     <thead>
                       <tr className="bg-black/20 border-b border-white/10 text-[10px] uppercase tracking-wider text-slate-400">
                         <th className="py-2.5 px-4 font-bold">Cabang</th>
+                        <th className="py-2.5 px-2 font-bold text-emerald-300">WhatsApp Konfirmasi</th>
                         <th className="py-2.5 px-2 font-bold text-amber-300">3 Jam (Rp)</th>
                         <th className="py-2.5 px-2 font-bold text-amber-300">6 Jam (Rp)</th>
                         <th className="py-2.5 px-2 font-bold text-amber-300">12 Jam (Rp)</th>
@@ -2379,6 +2418,8 @@ export const TransitDashboardPage: React.FC = () => {
                     <tbody className="divide-y divide-white/[0.06] text-xs">
                       {groupedRoomsByBranch.map((group) => {
                         const draft = getBranchPriceDraft(group);
+                        const waDraft = getBranchWaDraft(group);
+                        const waDirty = isBranchWaDirty(group);
                         const mismatch = hasBranchPriceMismatch(group);
                         const dirty = isBranchPriceDirty(group);
                         const isSavingThis = savingBranchPriceKey === group.key;
@@ -2403,6 +2444,24 @@ export const TransitDashboardPage: React.FC = () => {
                                   </span>
                                 )}
                               </div>
+                            </td>
+
+                            <td className="py-3 px-2">
+                              <input
+                                type="tel"
+                                value={waDraft}
+                                onChange={(e) =>
+                                  setBranchWaDrafts((prev) => ({ ...prev, [group.key]: e.target.value }))
+                                }
+                                placeholder="62812xxxxxxxx"
+                                className={`w-36 px-2.5 py-1.5 rounded-lg border text-xs font-bold font-mono focus:outline-none ${
+                                  waDirty
+                                    ? 'bg-emerald-500/15 border-emerald-400 text-emerald-200'
+                                    : waDraft === '6281234567890' || !waDraft
+                                    ? 'bg-rose-500/10 border-rose-500/40 text-rose-200 focus:border-emerald-400'
+                                    : 'bg-black/35 border-white/10 text-emerald-300 focus:border-emerald-400'
+                                }`}
+                              />
                             </td>
 
                             {(['price_3h', 'price_6h', 'price_12h', 'price_24h'] as const).map((field) => (

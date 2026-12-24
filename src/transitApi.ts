@@ -577,6 +577,19 @@ export async function createTransitBranch(
   return parseJsonOrThrow<TransitBranch>(res, 'Gagal menambahkan cabang.');
 }
 
+export async function updateTransitBranch(
+  token: string,
+  branchId: number,
+  payload: { name?: string; city?: string; address?: string; phone?: string }
+): Promise<TransitBranch> {
+  const res = await fetch(`${TRANSIT_API_ORIGIN}/api/transit/admin/branches/${branchId}`, {
+    method: 'PUT',
+    headers: adminHeaders(token),
+    body: JSON.stringify(payload),
+  });
+  return parseJsonOrThrow<TransitBranch>(res, 'Gagal memperbarui pengaturan cabang.');
+}
+
 export async function deleteTransitBranch(token: string, branchId: number): Promise<void> {
   const res = await fetch(`${TRANSIT_API_ORIGIN}/api/transit/admin/branches/${branchId}`, {
     method: 'DELETE',

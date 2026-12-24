@@ -4073,10 +4073,35 @@ app.post('/api/transit/bookings', async (req, res) => {
     );
 
     const [created] = await pool.query('SELECT * FROM transit_bookings WHERE id = ?', [result.insertId]);
+
+    // Resolve real branch WhatsApp number (branch.phone -> room.whatsapp_number -> global settings -> fallback)
+    let resolvedWa = '';
+    const isRealWa = (num) => {
+      const d = String(num || '').replace(/\D/g, '');
+      return d.length >= 9 && d !== '6281234567890' && d !== '628123456789';
+    };
+    if (room.branch_id) {
+      const [bRows] = await pool.query('SELECT phone FROM transit_branches WHERE id = ? LIMIT 1', [room.branch_id]);
+      if (bRows.length > 0 && isRealWa(bRows[0].phone)) {
+        resolvedWa = normalizeWaPhone(bRows[0].phone);
+      }
+    }
+    if (!resolvedWa && isRealWa(room.whatsapp_number)) {
+      resolvedWa = normalizeWaPhone(room.whatsapp_number);
+    }
+    if (!resolvedWa) {
+      try {
+        const [sRows] = await pool.query("SELECT value FROM settings WHERE `key` = 'whatsapp_number' LIMIT 1");
+        if (sRows.length > 0 && isRealWa(sRows[0].value)) {
+          resolvedWa = normalizeWaPhone(sRows[0].value);
+        }
+      } catch {}
+    }
+
     res.status(201).json({
       success: true,
       booking: created[0],
-      whatsapp_number: room.whatsapp_number || '6281234567890'
+      whatsapp_number: resolvedWa || room.whatsapp_number || '6281234567890'
     });
   } catch (err) {
     console.error('Error in POST /api/transit/bookings:', err);
@@ -5180,6 +5205,52 @@ app.post('/api/transit/admin/branches', requireTransitAdmin, requireTransitManag
   } catch (err) {
     console.error('Error in POST /api/transit/admin/branches:', err);
     res.status(500).json({ error: 'Gagal menambahkan cabang.' });
+  }
+});
+
+// PUT Update Transit Branch (Manager Only — syncs WhatsApp number to all rooms in branch)
+app.put('/api/transit/admin/branches/:id', requireTransitAdmin, requireTransitManager, async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const adminBranchId = req.transitAdmin?.branch_id ? Number(req.transitAdmin.branch_id) : null;
+    if (adminBranchId && adminBranchId !== id) {
+      return res.status(403).json({ error: 'Akses ditolak. Anda hanya dapat mengubah cabang Anda sendiri.' });
+    }
+    const [existing] = await pool.query('SELECT * FROM transit_branches WHERE id = ? LIMIT 1', [id]);
+    if (existing.length === 0) {
+      return res.status(404).json({ error: 'Cabang tidak ditemukan.' });
+    }
+    const prev = existing[0];
+    const nextName = req.body.name !== undefined && String(req.body.name).trim() ? String(req.body.name).trim() : prev.name;
+    const nextCity = req.body.city !== undefined ? String(req.body.city).trim() : prev.city;
+    const nextAddress = req.body.address !== undefined ? String(req.body.address).trim() : prev.address;
+    const rawPhone = req.body.phone !== undefined ? String(req.body.phone).trim() : prev.phone;
+    const nextPhone = rawPhone ? normalizeWaPhone(rawPhone) : '';
+
+    await pool.query(
+      'UPDATE transit_branches SET name = ?, city = ?, address = ?, phone = ? WHERE id = ?',
+      [nextName, nextCity, nextAddress, nextPhone, id]
+    );
+
+    // Automatically sync WhatsApp number to all rooms in this branch
+    if (req.body.phone !== undefined && nextPhone) {
+      await pool.query(
+        'UPDATE transit_rooms SET whatsapp_number = ? WHERE branch_id = ?',
+        [nextPhone, id]
+      );
+    }
+
+    const [rows] = await pool.query(
+      `SELECT b.*,
+        (SELECT COUNT(*) FROM transit_rooms r WHERE r.branch_id = b.id) AS rooms_count,
+        (SELECT COUNT(*) FROM admins a WHERE a.branch_id = b.id) AS admins_count
+       FROM transit_branches b WHERE b.id = ? LIMIT 1`,
+      [id]
+    );
+    res.json({ ...rows[0], is_active: Boolean(rows[0].is_active) });
+  } catch (err) {
+    console.error('Error in PUT /api/transit/admin/branches/:id:', err);
+    res.status(500).json({ error: 'Gagal memperbarui cabang.' });
   }
 });
 
