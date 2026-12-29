@@ -4785,7 +4785,7 @@ app.get('/api/transit/bookings/:reference/status', async (req, res) => {
 // GET Transit Bookings (Admin Dashboard — branch-scoped automatically)
 app.get('/api/transit/bookings', requireTransitAdmin, async (req, res) => {
   try {
-    const { status, payment_status, duration_hours, search } = req.query;
+    const { status, payment_status, duration_hours, search, promo_reason } = req.query;
     const branchId = resolveEffectiveBranchId(req);
     const conditions = [];
     const params = [];
@@ -4806,10 +4806,19 @@ app.get('/api/transit/bookings', requireTransitAdmin, async (req, res) => {
       conditions.push('duration_hours = ?');
       params.push(Number(duration_hours));
     }
+    if (promo_reason && String(promo_reason).trim() && promo_reason !== 'all') {
+      const pr = String(promo_reason).trim();
+      if (pr === '__has_promo__') {
+        conditions.push("(promo_reason IS NOT NULL AND TRIM(promo_reason) <> '')");
+      } else {
+        conditions.push('LOWER(COALESCE(promo_reason, "")) LIKE ?');
+        params.push(`%${pr.toLowerCase()}%`);
+      }
+    }
     if (search && String(search).trim()) {
       const q = `%${String(search).trim()}%`;
-      conditions.push('(reference LIKE ? OR guest_name LIKE ? OR guest_phone LIKE ? OR room_name LIKE ?)');
-      params.push(q, q, q, q);
+      conditions.push('(reference LIKE ? OR guest_name LIKE ? OR guest_phone LIKE ? OR room_name LIKE ? OR COALESCE(promo_reason, "") LIKE ?)');
+      params.push(q, q, q, q, q);
     }
 
     const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';

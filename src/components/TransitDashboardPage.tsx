@@ -249,8 +249,11 @@ export const TransitDashboardPage: React.FC = () => {
   const [paymentFilter, setPaymentFilter] = useState('all');
   const [durationFilter, setDurationFilter] = useState('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [promoReasonFilter, setPromoReasonFilter] = useState('');
   const [historyStatusFilter, setHistoryStatusFilter] = useState<'all' | 'checked_out' | 'cancelled'>('all');
   const [historySearchQuery, setHistorySearchQuery] = useState('');
+  const [historyPromoReasonFilter, setHistoryPromoReasonFilter] = useState('');
+  const [uploadingRoomImageId, setUploadingRoomImageId] = useState<number | null>(null);
 
   // Report date & time range
   const [reportStart, setReportStart] = useState(() => daysAgoStr(30));
@@ -645,6 +648,25 @@ export const TransitDashboardPage: React.FC = () => {
       showToast(err.message || 'Gagal mengunggah foto.');
     } finally {
       setUploadingImg(false);
+    }
+  };
+
+  const handleQuickRoomImageUpload = async (room: TransitRoom, file: File) => {
+    if (!adminSession?.token) return;
+    setUploadingRoomImageId(room.id);
+    try {
+      const url = await uploadTransitRoomImage(file);
+      await updateTransitRoom(adminSession.token, room.id, {
+        ...room,
+        image: url,
+        images: Array.from(new Set([url, ...(Array.isArray(room.images) ? room.images : [])])),
+      });
+      showToast(`Foto kamar ${room.name} berhasil diperbarui.`);
+      await loadAllData();
+    } catch (err: any) {
+      showToast(err.message || 'Gagal mengunggah foto kamar.');
+    } finally {
+      setUploadingRoomImageId(null);
     }
   };
 
@@ -1322,17 +1344,26 @@ export const TransitDashboardPage: React.FC = () => {
     );
   }
 
-  const activeReservationBookings = bookings.filter((b) =>
-    ['pending', 'confirmed', 'checked_in'].includes(b.status)
-  );
+  const activeReservationBookings = bookings.filter((b) => {
+    if (!['pending', 'confirmed', 'checked_in'].includes(b.status)) return false;
+    if (promoReasonFilter.trim()) {
+      const prq = promoReasonFilter.trim().toLowerCase();
+      if (!String(b.promo_reason || '').toLowerCase().includes(prq)) return false;
+    }
+    return true;
+  });
   const historyBookings = bookings.filter((b) =>
     ['checked_out', 'cancelled'].includes(b.status)
   );
   const filteredHistoryBookings = historyBookings.filter((b) => {
     if (historyStatusFilter !== 'all' && b.status !== historyStatusFilter) return false;
+    if (historyPromoReasonFilter.trim()) {
+      const prq = historyPromoReasonFilter.trim().toLowerCase();
+      if (!String(b.promo_reason || '').toLowerCase().includes(prq)) return false;
+    }
     if (historySearchQuery.trim()) {
       const q = historySearchQuery.toLowerCase();
-      const hay = `${b.reference} ${b.guest_name} ${b.guest_phone} ${b.room_name} ${b.guest_id_number || ''}`.toLowerCase();
+      const hay = `${b.reference} ${b.guest_name} ${b.guest_phone} ${b.room_name} ${b.guest_id_number || ''} ${b.promo_reason || ''}`.toLowerCase();
       if (!hay.includes(q)) return false;
     }
     return true;
@@ -1893,7 +1924,7 @@ export const TransitDashboardPage: React.FC = () => {
           {activeTab === 'reservations' && (
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex-1 grid grid-cols-2 lg:grid-cols-4 gap-2 bg-[#0e1424] border border-white/10 rounded-2xl p-2.5 sm:p-3">
+                <div className="flex-1 grid grid-cols-2 lg:grid-cols-5 gap-2 bg-[#0e1424] border border-white/10 rounded-2xl p-2.5 sm:p-3">
                   <div className="col-span-2 lg:col-span-1 relative flex items-center bg-white/[0.05] rounded-xl px-3 py-2">
                     <Search size={14} className="text-slate-400 mr-2 shrink-0" />
                     <input
@@ -1903,6 +1934,26 @@ export const TransitDashboardPage: React.FC = () => {
                       placeholder="Cari kode, nama, WA, kamar..."
                       className="w-full bg-transparent text-xs text-white focus:outline-none"
                     />
+                  </div>
+                  <div className="col-span-2 lg:col-span-1 relative flex items-center bg-purple-500/[0.08] border border-purple-500/25 rounded-xl px-3 py-2">
+                    <Search size={14} className="text-purple-300 mr-2 shrink-0" />
+                    <input
+                      type="text"
+                      value={promoReasonFilter}
+                      onChange={(e) => setPromoReasonFilter(e.target.value)}
+                      placeholder="Filter alasan promo..."
+                      className="w-full bg-transparent text-xs text-white placeholder-purple-200/60 focus:outline-none"
+                    />
+                    {promoReasonFilter && (
+                      <button
+                        type="button"
+                        onClick={() => setPromoReasonFilter('')}
+                        className="text-purple-300 hover:text-white ml-1 cursor-pointer"
+                        title="Hapus filter alasan promo"
+                      >
+                        <X size={13} />
+                      </button>
+                    )}
                   </div>
                   <select
                     value={statusFilter}
@@ -2129,16 +2180,36 @@ export const TransitDashboardPage: React.FC = () => {
           {activeTab === 'history' && (
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex-1 grid grid-cols-1 sm:grid-cols-3 gap-2 bg-[#0e1424] border border-white/10 rounded-2xl p-2.5 sm:p-3">
+                <div className="flex-1 grid grid-cols-1 sm:grid-cols-4 gap-2 bg-[#0e1424] border border-white/10 rounded-2xl p-2.5 sm:p-3">
                   <div className="sm:col-span-2 relative flex items-center bg-white/[0.05] rounded-xl px-3 py-2">
                     <Search size={14} className="text-slate-400 mr-2 shrink-0" />
                     <input
                       type="text"
                       value={historySearchQuery}
                       onChange={(e) => setHistorySearchQuery(e.target.value)}
-                      placeholder="Cari riwayat: kode booking, nama tamu, WA, NIK, kamar..."
+                      placeholder="Cari riwayat: kode booking, nama tamu, WA, NIK, kamar, promo..."
                       className="w-full bg-transparent text-xs text-white focus:outline-none"
                     />
+                  </div>
+                  <div className="relative flex items-center bg-purple-500/[0.08] border border-purple-500/25 rounded-xl px-3 py-2">
+                    <Search size={14} className="text-purple-300 mr-2 shrink-0" />
+                    <input
+                      type="text"
+                      value={historyPromoReasonFilter}
+                      onChange={(e) => setHistoryPromoReasonFilter(e.target.value)}
+                      placeholder="Filter alasan promo..."
+                      className="w-full bg-transparent text-xs text-white placeholder-purple-200/60 focus:outline-none"
+                    />
+                    {historyPromoReasonFilter && (
+                      <button
+                        type="button"
+                        onClick={() => setHistoryPromoReasonFilter('')}
+                        className="text-purple-300 hover:text-white ml-1 cursor-pointer"
+                        title="Hapus filter alasan promo"
+                      >
+                        <X size={13} />
+                      </button>
+                    )}
                   </div>
                   <select
                     value={historyStatusFilter}
@@ -2537,6 +2608,7 @@ export const TransitDashboardPage: React.FC = () => {
                       <table className="w-full text-left border-collapse min-w-[680px]">
                         <thead>
                           <tr className="bg-black/20 border-b border-white/10 text-[10px] uppercase tracking-wider text-slate-400">
+                            <th className="py-2.5 px-3.5 font-bold">Foto</th>
                             <th className="py-2.5 px-3.5 font-bold">Kamar</th>
                             <th className="py-2.5 px-2.5 font-bold">Status</th>
                             <th className="py-2.5 px-3 font-bold">Tarif Aktif (3h • 6h • 12h • 24h)</th>
@@ -2546,9 +2618,51 @@ export const TransitDashboardPage: React.FC = () => {
                         <tbody className="divide-y divide-white/[0.06] text-xs">
                           {group.rooms.map((room) => {
                             const st = room.room_status || (room.is_available ? 'available' : 'maintenance');
+                            const isUploadingThisRoom = uploadingRoomImageId === room.id;
 
                             return (
                               <tr key={room.id} className="hover:bg-white/[0.02] transition-colors">
+                                <td className="py-2.5 px-3.5">
+                                  <div className="flex items-center gap-2">
+                                    <div className="w-14 h-10 rounded-lg overflow-hidden bg-black/40 border border-white/10 shrink-0 flex items-center justify-center">
+                                      {room.image ? (
+                                        <img
+                                          src={room.image}
+                                          alt={room.name}
+                                          className="w-full h-full object-cover"
+                                        />
+                                      ) : (
+                                        <Building2 size={15} className="text-slate-600" />
+                                      )}
+                                    </div>
+                                    <label
+                                      className={`px-2 py-1.5 rounded-lg border text-[10px] font-bold flex items-center gap-1 cursor-pointer shrink-0 transition-all ${
+                                        isUploadingThisRoom
+                                          ? 'bg-amber-500/20 border-amber-400/50 text-amber-300 opacity-75 pointer-events-none'
+                                          : 'bg-white/[0.06] hover:bg-amber-500/15 border-white/15 hover:border-amber-400/40 text-amber-300'
+                                      }`}
+                                      title="Upload / Ganti Foto Kamar"
+                                    >
+                                      {isUploadingThisRoom ? (
+                                        <RefreshCw size={12} className="animate-spin" />
+                                      ) : (
+                                        <Upload size={12} />
+                                      )}
+                                      <span>{isUploadingThisRoom ? '...' : 'Foto'}</span>
+                                      <input
+                                        type="file"
+                                        accept="image/*"
+                                        className="hidden"
+                                        onChange={(e) => {
+                                          const f = e.target.files?.[0];
+                                          if (f) handleQuickRoomImageUpload(room, f);
+                                          e.target.value = '';
+                                        }}
+                                      />
+                                    </label>
+                                  </div>
+                                </td>
+
                                 <td className="py-2.5 px-3.5">
                                   <div className="flex items-center gap-2">
                                     <span className="px-2 py-0.5 rounded-lg bg-white/10 text-amber-300 font-mono text-[10px] font-black shrink-0">
@@ -3442,6 +3556,7 @@ export const TransitDashboardPage: React.FC = () => {
                       type="text"
                       value={roomForm.image}
                       onChange={(e) => setRoomForm({ ...roomForm, image: e.target.value })}
+                      placeholder="https://... atau klik Upload"
                       className="flex-1 px-3 py-2 rounded-xl bg-white/[0.06] border border-white/10 text-white"
                     />
                     <label className="px-3 py-2 rounded-xl bg-white/10 border border-white/15 text-amber-300 font-bold flex items-center gap-1.5 cursor-pointer shrink-0">
@@ -3450,6 +3565,15 @@ export const TransitDashboardPage: React.FC = () => {
                       <input type="file" accept="image/*" onChange={handleImageFileChange} className="hidden" />
                     </label>
                   </div>
+                  {roomForm.image && (
+                    <div className="mt-2 relative w-full h-36 rounded-xl overflow-hidden bg-black/40 border border-white/10">
+                      <img
+                        src={roomForm.image}
+                        alt="Preview foto kamar"
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                  )}
                 </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

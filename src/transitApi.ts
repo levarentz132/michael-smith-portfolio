@@ -465,13 +465,14 @@ export async function createFrontDeskWalkIn(
 
 export async function fetchTransitBookings(
   token: string,
-  filters?: { status?: string; payment_status?: string; duration_hours?: string; search?: string; branch_id?: number | string | null }
+  filters?: { status?: string; payment_status?: string; duration_hours?: string; search?: string; promo_reason?: string; branch_id?: number | string | null }
 ): Promise<TransitBooking[]> {
   const params = new URLSearchParams();
   if (filters?.status && filters.status !== 'all') params.set('status', filters.status);
   if (filters?.payment_status && filters.payment_status !== 'all') params.set('payment_status', filters.payment_status);
   if (filters?.duration_hours && filters.duration_hours !== 'all') params.set('duration_hours', filters.duration_hours);
   if (filters?.branch_id && filters.branch_id !== 'all') params.set('branch_id', String(filters.branch_id));
+  if (filters?.promo_reason?.trim()) params.set('promo_reason', filters.promo_reason.trim());
   if (filters?.search?.trim()) params.set('search', filters.search.trim());
   const qs = params.toString() ? `?${params.toString()}` : '';
 
