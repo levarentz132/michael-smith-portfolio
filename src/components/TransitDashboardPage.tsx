@@ -253,7 +253,7 @@ export const TransitDashboardPage: React.FC = () => {
   const [historyStatusFilter, setHistoryStatusFilter] = useState<'all' | 'checked_out' | 'cancelled'>('all');
   const [historySearchQuery, setHistorySearchQuery] = useState('');
   const [historyPromoReasonFilter, setHistoryPromoReasonFilter] = useState('');
-  const [uploadingRoomImageId, setUploadingRoomImageId] = useState<number | null>(null);
+  const [uploadingBranchImageKey, setUploadingBranchImageKey] = useState<string | null>(null);
 
   // Report date & time range
   const [reportStart, setReportStart] = useState(() => daysAgoStr(30));
@@ -651,22 +651,29 @@ export const TransitDashboardPage: React.FC = () => {
     }
   };
 
-  const handleQuickRoomImageUpload = async (room: TransitRoom, file: File) => {
-    if (!adminSession?.token) return;
-    setUploadingRoomImageId(room.id);
+  const handleBranchImageUpload = async (
+    group: { key: string; name: string; branchId: number | null; rooms: TransitRoom[] },
+    file: File
+  ) => {
+    if (!adminSession?.token || group.rooms.length === 0) return;
+    setUploadingBranchImageKey(group.key);
     try {
       const url = await uploadTransitRoomImage(file);
-      await updateTransitRoom(adminSession.token, room.id, {
-        ...room,
-        image: url,
-        images: Array.from(new Set([url, ...(Array.isArray(room.images) ? room.images : [])])),
-      });
-      showToast(`Foto kamar ${room.name} berhasil diperbarui.`);
+      await Promise.all(
+        group.rooms.map((room) =>
+          updateTransitRoom(adminSession.token, room.id, {
+            ...room,
+            image: url,
+            images: Array.from(new Set([url, ...(Array.isArray(room.images) ? room.images : [])])),
+          })
+        )
+      );
+      showToast(`Foto ${group.name} berhasil diterapkan ke ${group.rooms.length} kamar.`);
       await loadAllData();
     } catch (err: any) {
-      showToast(err.message || 'Gagal mengunggah foto kamar.');
+      showToast(err.message || 'Gagal mengunggah foto cabang.');
     } finally {
-      setUploadingRoomImageId(null);
+      setUploadingBranchImageKey(null);
     }
   };
 
@@ -2451,16 +2458,16 @@ export const TransitDashboardPage: React.FC = () => {
                 )}
               </div>
 
-              {/* Branch-Level Pricing & WhatsApp Table (1 Row per Cabang) */}
+              {/* Branch-Level Pricing, Photo & WhatsApp Table (1 Row per Cabang) */}
               <div className="bg-[#0e1424] border border-white/10 rounded-2xl overflow-hidden shadow-xl">
                 <div className="px-4 py-3 bg-white/[0.04] border-b border-white/10 flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h3 className="text-sm font-black text-white flex items-center gap-2">
                       <Building2 size={15} className="text-amber-400" />
-                      <span>Atur Harga Standar &amp; WhatsApp per Cabang</span>
+                      <span>Atur Harga Standar, Foto &amp; WhatsApp per Cabang</span>
                     </h3>
                     <p className="text-[11px] text-slate-400 mt-0.5">
-                      Ubah 1 kali per cabang — nomor WhatsApp konfirmasi &amp; tarif otomatis diterapkan ke seluruh kamar di cabang tersebut.
+                      Ubah 1 kali per cabang — foto tempat, nomor WhatsApp konfirmasi, &amp; tarif otomatis diterapkan ke seluruh kamar di cabang tersebut.
                     </p>
                   </div>
                   <button
@@ -2474,9 +2481,10 @@ export const TransitDashboardPage: React.FC = () => {
                 </div>
 
                 <div className="overflow-x-auto">
-                  <table className="w-full text-left border-collapse min-w-[900px]">
+                  <table className="w-full text-left border-collapse min-w-[980px]">
                     <thead>
                       <tr className="bg-black/20 border-b border-white/10 text-[10px] uppercase tracking-wider text-slate-400">
+                        <th className="py-2.5 px-4 font-bold">Foto Tempat</th>
                         <th className="py-2.5 px-4 font-bold">Cabang</th>
                         <th className="py-2.5 px-2 font-bold text-emerald-300">WhatsApp Konfirmasi</th>
                         <th className="py-2.5 px-2 font-bold text-amber-300">3 Jam (Rp)</th>
@@ -2494,7 +2502,9 @@ export const TransitDashboardPage: React.FC = () => {
                         const mismatch = hasBranchPriceMismatch(group);
                         const dirty = isBranchPriceDirty(group);
                         const isSavingThis = savingBranchPriceKey === group.key;
+                        const isUploadingBranchImg = uploadingBranchImageKey === group.key;
                         const sample = group.rooms[0];
+                        const branchImage = group.rooms.find((r) => r.image)?.image || '';
 
                         return (
                           <tr
@@ -2503,6 +2513,47 @@ export const TransitDashboardPage: React.FC = () => {
                               dirty ? 'bg-amber-500/[0.06]' : 'hover:bg-white/[0.02]'
                             }`}
                           >
+                            <td className="py-3 px-4">
+                              <div className="flex items-center gap-2">
+                                <div className="w-16 h-11 rounded-lg overflow-hidden bg-black/40 border border-white/10 shrink-0 flex items-center justify-center">
+                                  {branchImage ? (
+                                    <img
+                                      src={branchImage}
+                                      alt={group.name}
+                                      className="w-full h-full object-cover"
+                                    />
+                                  ) : (
+                                    <Building2 size={16} className="text-slate-600" />
+                                  )}
+                                </div>
+                                <label
+                                  className={`px-2.5 py-1.5 rounded-lg border text-[10px] font-bold flex items-center gap-1 cursor-pointer shrink-0 transition-all ${
+                                    isUploadingBranchImg
+                                      ? 'bg-amber-500/20 border-amber-400/50 text-amber-300 opacity-75 pointer-events-none'
+                                      : 'bg-white/[0.06] hover:bg-amber-500/15 border-white/15 hover:border-amber-400/40 text-amber-300'
+                                  }`}
+                                  title="Upload 1 Foto untuk seluruh cabang ini"
+                                >
+                                  {isUploadingBranchImg ? (
+                                    <RefreshCw size={12} className="animate-spin" />
+                                  ) : (
+                                    <Upload size={12} />
+                                  )}
+                                  <span>{isUploadingBranchImg ? '...' : 'Upload'}</span>
+                                  <input
+                                    type="file"
+                                    accept="image/*"
+                                    className="hidden"
+                                    onChange={(e) => {
+                                      const f = e.target.files?.[0];
+                                      if (f) handleBranchImageUpload(group, f);
+                                      e.target.value = '';
+                                    }}
+                                  />
+                                </label>
+                              </div>
+                            </td>
+
                             <td className="py-3 px-4">
                               <p className="font-black text-white">{group.name}</p>
                               <div className="flex items-center gap-1.5 mt-0.5">
@@ -2608,7 +2659,6 @@ export const TransitDashboardPage: React.FC = () => {
                       <table className="w-full text-left border-collapse min-w-[680px]">
                         <thead>
                           <tr className="bg-black/20 border-b border-white/10 text-[10px] uppercase tracking-wider text-slate-400">
-                            <th className="py-2.5 px-3.5 font-bold">Foto</th>
                             <th className="py-2.5 px-3.5 font-bold">Kamar</th>
                             <th className="py-2.5 px-2.5 font-bold">Status</th>
                             <th className="py-2.5 px-3 font-bold">Tarif Aktif (3h • 6h • 12h • 24h)</th>
@@ -2618,51 +2668,9 @@ export const TransitDashboardPage: React.FC = () => {
                         <tbody className="divide-y divide-white/[0.06] text-xs">
                           {group.rooms.map((room) => {
                             const st = room.room_status || (room.is_available ? 'available' : 'maintenance');
-                            const isUploadingThisRoom = uploadingRoomImageId === room.id;
 
                             return (
                               <tr key={room.id} className="hover:bg-white/[0.02] transition-colors">
-                                <td className="py-2.5 px-3.5">
-                                  <div className="flex items-center gap-2">
-                                    <div className="w-14 h-10 rounded-lg overflow-hidden bg-black/40 border border-white/10 shrink-0 flex items-center justify-center">
-                                      {room.image ? (
-                                        <img
-                                          src={room.image}
-                                          alt={room.name}
-                                          className="w-full h-full object-cover"
-                                        />
-                                      ) : (
-                                        <Building2 size={15} className="text-slate-600" />
-                                      )}
-                                    </div>
-                                    <label
-                                      className={`px-2 py-1.5 rounded-lg border text-[10px] font-bold flex items-center gap-1 cursor-pointer shrink-0 transition-all ${
-                                        isUploadingThisRoom
-                                          ? 'bg-amber-500/20 border-amber-400/50 text-amber-300 opacity-75 pointer-events-none'
-                                          : 'bg-white/[0.06] hover:bg-amber-500/15 border-white/15 hover:border-amber-400/40 text-amber-300'
-                                      }`}
-                                      title="Upload / Ganti Foto Kamar"
-                                    >
-                                      {isUploadingThisRoom ? (
-                                        <RefreshCw size={12} className="animate-spin" />
-                                      ) : (
-                                        <Upload size={12} />
-                                      )}
-                                      <span>{isUploadingThisRoom ? '...' : 'Foto'}</span>
-                                      <input
-                                        type="file"
-                                        accept="image/*"
-                                        className="hidden"
-                                        onChange={(e) => {
-                                          const f = e.target.files?.[0];
-                                          if (f) handleQuickRoomImageUpload(room, f);
-                                          e.target.value = '';
-                                        }}
-                                      />
-                                    </label>
-                                  </div>
-                                </td>
-
                                 <td className="py-2.5 px-3.5">
                                   <div className="flex items-center gap-2">
                                     <span className="px-2 py-0.5 rounded-lg bg-white/10 text-amber-300 font-mono text-[10px] font-black shrink-0">
