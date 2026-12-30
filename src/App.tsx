@@ -20,6 +20,7 @@ import { ArticlePage } from './components/ArticlePage';
 import { ResortPage } from './components/ResortPage';
 import { MapSelectorPage } from './components/MapSelectorPage';
 import { PrivacyPolicyPage } from './components/PrivacyPolicyPage';
+import { TermsOfServicePage } from './components/TermsOfServicePage';
 import { CatalogPage } from './components/CatalogPage';
 import { CartPage } from './components/CartPage';
 import { TransitPage } from './components/TransitPage';
@@ -586,8 +587,10 @@ function App() {
         {/* Resort Page Route */}
         <Route path="/resort" element={<ResortPage />} />
 
-        {/* Privacy Policy Route for Meta/Facebook */}
+        {/* Privacy Policy & Terms of Service Routes (Meta / TikTok / Google Play) */}
         <Route path="/privacy-policy" element={<PrivacyPolicyPage />} />
+        <Route path="/terms-of-service" element={<TermsOfServicePage />} />
+        <Route path="/terms" element={<Navigate to="/terms-of-service" replace />} />
 
         {/* DOKU Hosted Checkout Callback Return Routes */}
         <Route path="/portal/billing" element={<Navigate to="/tagihan" replace />} />

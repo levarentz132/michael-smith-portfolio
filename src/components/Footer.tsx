@@ -137,12 +137,18 @@ export const Footer: React.FC<FooterProps> = ({ settings: propSettings, compact 
                 {social.name}
               </a>
             ))}
-            <a
-              href="/privacy-policy"
+            <Link
+              to="/privacy-policy"
               className="text-[10px] sm:text-xs text-amber-400 hover:text-amber-300 uppercase tracking-[0.15em] font-semibold transition-colors duration-300"
             >
-              Kebijakan Privasi & Syarat
-            </a>
+              Privacy Policy
+            </Link>
+            <Link
+              to="/terms-of-service"
+              className="text-[10px] sm:text-xs text-amber-400/90 hover:text-amber-300 uppercase tracking-[0.15em] font-semibold transition-colors duration-300"
+            >
+              Terms of Service
+            </Link>
           </div>
 
           <span className="text-[10px] sm:text-xs text-muted/60 text-center md:text-right">
@@ -258,12 +264,18 @@ export const Footer: React.FC<FooterProps> = ({ settings: propSettings, compact 
               {social.name}
             </a>
           ))}
-          <a
-            href="/privacy-policy"
+          <Link
+            to="/privacy-policy"
             className="text-[10px] sm:text-xs text-amber-400 hover:text-amber-300 uppercase tracking-[0.15em] font-semibold transition-colors duration-300"
           >
-            Kebijakan Privasi & Syarat
-          </a>
+            Privacy Policy
+          </Link>
+          <Link
+            to="/terms-of-service"
+            className="text-[10px] sm:text-xs text-amber-400/90 hover:text-amber-300 uppercase tracking-[0.15em] font-semibold transition-colors duration-300"
+          >
+            Terms of Service
+          </Link>
         </div>
 
         {/* Copyright */}
